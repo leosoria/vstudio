@@ -967,8 +967,7 @@ def run_gl_016(context):
 
     if list(output.columns) != OUTPUT_COLUMNS:
         raise ValueError(
-            "GL16 validation failed: output columns "
-            "do not match LHA."
+            "GL16 validation failed: output columns"
         )
 
     distinct_documents = journals[

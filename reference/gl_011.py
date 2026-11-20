@@ -65,22 +65,60 @@ OPTIONAL_COLUMNS = {
 }
 
 OUTPUT_COLUMNS = [
-    "Company Code", "Company Name", "Document Text", "Effective Description",
-    "GL Account", "GL Account Description", "Document Type", "Document Number",
-    "Line Number", "Debit", "Credit", "Amount in Reporting Currency",
-    "Report Currency", "Amount in Reporting Currency Rounded",
-    "Amount in Document Currency", "Document Currency", "Document Date",
-    "Date Entered", "Posting Date", "Fiscal Year", "Fiscal Period",
-    "Create User ID", "Create User Name", "Approver User ID",
-    "Approver User Name", "Transaction Code", "Transaction Code Description",
-    "Duplicate Journal Count", "Duplicate Line Count", "Duplicate Key",
-    "FX Method", "FX Rate", "FX Rate Date", "Source",
+    "Company Code",
+    "Company Name",
+    "Document Text",
+    "Line Text",
+    "Effective Description",
+    "GL Account",
+    "GL Account Description",
+    "Document Type",
+    "Document Number",
+    "Line Number",
+    "Debit",
+    "Credit",
+    "Amount in Local Currency",
+    "Amount in Local Currency Rounded",
+    "Amount in Reporting Currency",
+    "Report Currency",
+    "Amount in Reporting Currency Rounded",
+    "Amount in Document Currency",
+    "Document Currency",
+    "Document Date",
+    "Date Entered",
+    "Posting Date",
+    "Fiscal Year",
+    "Fiscal Period",
+    "Create User ID",
+    "Create User Name",
+    "Approver User ID",
+    "Approver User Name",
+    "Transaction Code",
+    "Transaction Code Description",
+    "Duplicate Journal Count",
+    "Duplicate Line Count",
+    "Duplicate Key",
+    "FX Method",
+    "FX Rate",
+    "FX Rate Date",
+    "Source",
+    "Trigger Description",
+    "Trigger Local Amount",
+    "Trigger Duplicate Keys",
+    "Match Reason",
 ]
 
 DATE_COLUMNS = ["Document Date", "Date Entered", "Posting Date", "FX Rate Date"]
 AMOUNT_COLUMNS = [
-    "Debit", "Credit", "Amount in Reporting Currency",
-    "Amount in Reporting Currency Rounded", "Amount in Document Currency", "FX Rate",
+    "Debit",
+    "Credit",
+    "Amount in Local Currency",
+    "Amount in Local Currency Rounded",
+    "Trigger Local Amount",
+    "Amount in Reporting Currency",
+    "Amount in Reporting Currency Rounded",
+    "Amount in Document Currency",
+    "FX Rate",
 ]
 INTEGER_COLUMNS = ["Duplicate Journal Count", "Duplicate Line Count"]
 
@@ -303,7 +341,7 @@ def _add_usd_amount(dataframe, master_dataframe, fx_dataframe):
     if pending.any() and fx_dataframe.empty:
         print(
             "GL11 FxRates not provided; reporting currency amounts remain blank for non-USD "
-            "document/company currencies. GL11 LHA duplicate logic uses reporting currency, "
+            "document/company currencies. GL11 duplicate logic uses reporting currency, "
             "so those rows are excluded from duplicate-key detection."
         )
 
@@ -344,76 +382,723 @@ def _add_usd_amount(dataframe, master_dataframe, fx_dataframe):
     return result
 
 
-def create_gl11_duplicate_journals(bsis_dataframe, bsas_dataframe, master_dataframe, fx_dataframe, context):
+def create_gl11_duplicate_journals(
+    bsis_dataframe,
+    bsas_dataframe,
+    master_dataframe,
+    fx_dataframe,
+    context,
+):
+    """
+    GL11_LOCAL_COMPLETE_JOURNAL_V2
+
+    Detect duplicate lines using Company Code, strict Effective Description
+    and signed local-currency amount rounded to two decimals. Then include
+    every accounting line from every matched journal.
+
+    FX is informational only and does not participate in duplicate detection.
+    """
     stage_started = perf_counter()
-    bsis = _prepare_source(bsis_dataframe, context, "BSIS")
-    bsas = _prepare_source(bsas_dataframe, context, "BSAS")
-    print(f"GL11 preparation seconds: {perf_counter() - stage_started:.2f}")
+
+    bsis = _prepare_source(
+        bsis_dataframe,
+        context,
+        "BSIS",
+    )
+
+    bsas = _prepare_source(
+        bsas_dataframe,
+        context,
+        "BSAS",
+    )
+
+    print(
+        "GL11 preparation seconds: "
+        f"{perf_counter() - stage_started:.2f}"
+    )
 
     stage_started = perf_counter()
-    combined, removed = _deduplicate_sources(bsis, bsas)
-    print(f"GL11 combined rows: {len(bsis) + len(bsas)}")
-    print(f"GL11 technical duplicates removed: {removed}")
-    print(f"GL11 technical deduplication seconds: {perf_counter() - stage_started:.2f}")
 
-    invalid_company = combined["Company Code"].eq("").sum() if not combined.empty else 0
-    invalid_description = combined["Effective Description"].eq("").sum() if not combined.empty else 0
-    basic_valid = (
+    combined, removed = _deduplicate_sources(
+        bsis,
+        bsas,
+    )
+
+    print(
+        "GL11 combined rows: "
+        f"{len(bsis) + len(bsas)}"
+    )
+
+    print(
+        "GL11 technical duplicates removed: "
+        f"{removed}"
+    )
+
+    print(
+        "GL11 technical deduplication seconds: "
+        f"{perf_counter() - stage_started:.2f}"
+    )
+
+    if combined.empty:
+        return pd.DataFrame(
+            columns=OUTPUT_COLUMNS
+        )
+
+    journal_key = [
+        "Company Code",
+        "Fiscal Year",
+        "Document Number",
+    ]
+
+    line_key = journal_key + [
+        "Line Number",
+    ]
+
+    group_key = [
+        "Company Code",
+        "Effective Description",
+        "Amount in Local Currency Rounded",
+    ]
+
+    invalid_company = int(
+        combined["Company Code"]
+        .eq("")
+        .sum()
+    )
+
+    invalid_description = int(
+        combined["Effective Description"]
+        .eq("")
+        .sum()
+    )
+
+    invalid_journal_key = int(
+        (
+            combined["Fiscal Year"].eq("")
+            | combined["Document Number"].eq("")
+            | combined["Line Number"].eq("")
+        ).sum()
+    )
+
+    full_journal_valid = (
         (combined["Company Code"] != "")
         & (combined["Fiscal Year"] != "")
         & (combined["Document Number"] != "")
         & (combined["Line Number"] != "")
-        & (combined["Effective Description"] != "")
     )
 
-    stage_started = perf_counter()
-    working = _add_usd_amount(combined.loc[basic_valid].copy(), master_dataframe, fx_dataframe)
-    print(f"GL11 reporting currency seconds: {perf_counter() - stage_started:.2f}")
+    full_population = combined.loc[
+        full_journal_valid
+    ].copy()
 
-    working["Amount in Reporting Currency Rounded"] = _round_half_up_series(working["Amount in Reporting Currency"])
-    working["Amount in Reporting Currency Rounded"] = working["Amount in Reporting Currency Rounded"].mask(
-        working["Amount in Reporting Currency Rounded"].eq(0),
+    detection_valid = (
+        full_journal_valid
+        & (
+            combined["Effective Description"]
+            != ""
+        )
+    )
+
+    working = combined.loc[
+        detection_valid
+    ].copy()
+
+    working[
+        "Amount in Local Currency"
+    ] = pd.to_numeric(
+        working["_LOCAL_SIGNED"],
+        errors="coerce",
+    )
+
+    working[
+        "Amount in Local Currency Rounded"
+    ] = _round_half_up_series(
+        working[
+            "Amount in Local Currency"
+        ]
+    )
+
+    working[
+        "Amount in Local Currency Rounded"
+    ] = working[
+        "Amount in Local Currency Rounded"
+    ].mask(
+        working[
+            "Amount in Local Currency Rounded"
+        ].eq(0),
         0.0,
     )
-    available = working["Amount in Reporting Currency Rounded"].notna()
-    candidates = working.loc[available].copy()
-    group_key = ["Company Code", "Effective Description", "Amount in Reporting Currency Rounded"]
-    journal_key = ["Company Code", "Fiscal Year", "Document Number"]
+
+    available = working[
+        "Amount in Local Currency Rounded"
+    ].notna()
+
+    candidates = working.loc[
+        available
+    ].copy()
 
     stage_started = perf_counter()
-    candidates["_JOURNAL_ID"] = pd.factorize(pd.MultiIndex.from_frame(candidates[journal_key]), sort=False)[0]
-    group_statistics = candidates.groupby(group_key, sort=False, observed=True, dropna=False).agg(
-        **{
-            "Duplicate Journal Count": ("_JOURNAL_ID", "nunique"),
-            "Duplicate Line Count": ("_JOURNAL_ID", "size"),
-        }
-    ).reset_index()
-    duplicate_groups = group_statistics[group_statistics["Duplicate Journal Count"] > 1].copy()
 
-    if duplicate_groups.empty:
-        output = pd.DataFrame(columns=OUTPUT_COLUMNS)
+    if candidates.empty:
+        duplicate_groups = pd.DataFrame(
+            columns=(
+                group_key
+                + [
+                    "Duplicate Journal Count",
+                    "Duplicate Line Count",
+                ]
+            )
+        )
+
+        trigger_lines = pd.DataFrame()
     else:
-        output = candidates.merge(duplicate_groups, on=group_key, how="inner")
-        output["Company Name"] = output["Company Code"].map(build_company_name_map(master_dataframe)).fillna("")
-        output["GL Account Description"] = output["GL Account"].map(build_gl_account_name_map(master_dataframe)).fillna("")
-        output["Report Currency"] = REPORT_CURRENCY
+        journal_index = (
+            pd.MultiIndex.from_frame(
+                candidates[journal_key]
+            )
+        )
+
+        candidates["_JOURNAL_ID"] = (
+            pd.factorize(
+                journal_index,
+                sort=False,
+            )[0]
+        )
+
+        group_statistics = (
+            candidates.groupby(
+                group_key,
+                sort=False,
+                observed=True,
+                dropna=False,
+            )
+            .agg(
+                **{
+                    "Duplicate Journal Count": (
+                        "_JOURNAL_ID",
+                        "nunique",
+                    ),
+                    "Duplicate Line Count": (
+                        "_JOURNAL_ID",
+                        "size",
+                    ),
+                }
+            )
+            .reset_index()
+        )
+
+        duplicate_groups = (
+            group_statistics.loc[
+                group_statistics[
+                    "Duplicate Journal Count"
+                ] > 1
+            ].copy()
+        )
+
+        if duplicate_groups.empty:
+            trigger_lines = pd.DataFrame()
+        else:
+            trigger_lines = (
+                candidates.merge(
+                    duplicate_groups,
+                    on=group_key,
+                    how="inner",
+                    validate="many_to_one",
+                )
+            )
+
+            local_amount_key = trigger_lines[
+                "Amount in Local Currency Rounded"
+            ].map(
+                lambda value: f"{value:.2f}"
+            )
+
+            trigger_lines[
+                "Duplicate Key"
+            ] = (
+                trigger_lines["Company Code"]
+                + " | "
+                + trigger_lines[
+                    "Effective Description"
+                ]
+                + " | "
+                + local_amount_key
+            )
+
+    print(
+        "GL11 local-currency duplicate detection "
+        "seconds: "
+        f"{perf_counter() - stage_started:.2f}"
+    )
+
+    if trigger_lines.empty:
+        output = pd.DataFrame(
+            columns=OUTPUT_COLUMNS
+        )
+
+        trigger_count = 0
+        matched_journal_count = 0
+        companion_count = 0
+        missing_reporting_count = 0
+    else:
+        matched_journals = (
+            trigger_lines[
+                journal_key
+            ]
+            .drop_duplicates()
+        )
+
+        complete_population = (
+            full_population.merge(
+                matched_journals,
+                on=journal_key,
+                how="inner",
+                validate="many_to_one",
+            )
+        )
+
+        line_evidence = (
+            trigger_lines[
+                line_key
+                + [
+                    "Effective Description",
+                    "Amount in Local Currency Rounded",
+                    "Duplicate Journal Count",
+                    "Duplicate Line Count",
+                    "Duplicate Key",
+                ]
+            ]
+            .rename(
+                columns={
+                    "Effective Description": (
+                        "_LINE_TRIGGER_DESCRIPTION"
+                    ),
+                    (
+                        "Amount in Local "
+                        "Currency Rounded"
+                    ): (
+                        "_LINE_TRIGGER_LOCAL_AMOUNT"
+                    ),
+                    "Duplicate Journal Count": (
+                        "_LINE_DUPLICATE_JOURNAL_COUNT"
+                    ),
+                    "Duplicate Line Count": (
+                        "_LINE_DUPLICATE_LINE_COUNT"
+                    ),
+                    "Duplicate Key": (
+                        "_LINE_DUPLICATE_KEY"
+                    ),
+                }
+            )
+            .drop_duplicates(
+                subset=line_key,
+                keep="first",
+            )
+        )
+
+        complete_population = (
+            complete_population.merge(
+                line_evidence,
+                on=line_key,
+                how="left",
+                validate="one_to_one",
+            )
+        )
+
+        journal_trigger_summary = (
+            trigger_lines.groupby(
+                journal_key,
+                sort=False,
+                dropna=False,
+            )
+            .agg(
+                _JOURNAL_TRIGGER_DESCRIPTIONS=(
+                    "Effective Description",
+                    lambda values: " || ".join(
+                        sorted(
+                            {
+                                str(value).strip()
+                                for value in values
+                                if str(value).strip()
+                            }
+                        )
+                    ),
+                ),
+                _JOURNAL_DUPLICATE_KEYS=(
+                    "Duplicate Key",
+                    lambda values: " || ".join(
+                        sorted(
+                            {
+                                str(value).strip()
+                                for value in values
+                                if str(value).strip()
+                            }
+                        )
+                    ),
+                ),
+            )
+            .reset_index()
+        )
+
+        complete_population = (
+            complete_population.merge(
+                journal_trigger_summary,
+                on=journal_key,
+                how="left",
+                validate="many_to_one",
+            )
+        )
+
+        trigger_mask = complete_population[
+            "_LINE_DUPLICATE_KEY"
+        ].notna()
+
+        complete_population[
+            "Trigger Description"
+        ] = complete_population[
+            "_LINE_TRIGGER_DESCRIPTION"
+        ].where(
+            trigger_mask,
+            complete_population[
+                "_JOURNAL_TRIGGER_DESCRIPTIONS"
+            ],
+        )
+
+        complete_population[
+            "Trigger Local Amount"
+        ] = complete_population[
+            "_LINE_TRIGGER_LOCAL_AMOUNT"
+        ].where(
+            trigger_mask,
+            pd.NA,
+        )
+
+        complete_population[
+            "Trigger Duplicate Keys"
+        ] = complete_population[
+            "_LINE_DUPLICATE_KEY"
+        ].where(
+            trigger_mask,
+            complete_population[
+                "_JOURNAL_DUPLICATE_KEYS"
+            ],
+        )
+
+        complete_population[
+            "Duplicate Journal Count"
+        ] = complete_population[
+            "_LINE_DUPLICATE_JOURNAL_COUNT"
+        ].where(
+            trigger_mask,
+            pd.NA,
+        )
+
+        complete_population[
+            "Duplicate Line Count"
+        ] = complete_population[
+            "_LINE_DUPLICATE_LINE_COUNT"
+        ].where(
+            trigger_mask,
+            pd.NA,
+        )
+
+        complete_population[
+            "Duplicate Key"
+        ] = complete_population[
+            "_LINE_DUPLICATE_KEY"
+        ].where(
+            trigger_mask,
+            "",
+        )
+
+        complete_population[
+            "Match Reason"
+        ] = (
+            "Complete journal - matched on another line"
+        )
+
+        complete_population.loc[
+            trigger_mask,
+            "Match Reason",
+        ] = (
+            "Potential duplicate - same strict "
+            "description and signed local amount "
+            "across distinct journals"
+        )
+
+        technical_evidence_columns = [
+            "_LINE_TRIGGER_DESCRIPTION",
+            "_LINE_TRIGGER_LOCAL_AMOUNT",
+            "_LINE_DUPLICATE_JOURNAL_COUNT",
+            "_LINE_DUPLICATE_LINE_COUNT",
+            "_LINE_DUPLICATE_KEY",
+            "_JOURNAL_TRIGGER_DESCRIPTIONS",
+            "_JOURNAL_DUPLICATE_KEYS",
+        ]
+
+        complete_population = (
+            complete_population.drop(
+                columns=[
+                    column
+                    for column
+                    in technical_evidence_columns
+                    if column
+                    in complete_population.columns
+                ]
+            )
+        )
+
+        complete_population[
+            "Amount in Local Currency"
+        ] = pd.to_numeric(
+            complete_population[
+                "_LOCAL_SIGNED"
+            ],
+            errors="coerce",
+        )
+
+        complete_population[
+            "Amount in Local Currency Rounded"
+        ] = _round_half_up_series(
+            complete_population[
+                "Amount in Local Currency"
+            ]
+        )
+
+        complete_population[
+            "Amount in Local Currency Rounded"
+        ] = complete_population[
+            "Amount in Local Currency Rounded"
+        ].mask(
+            complete_population[
+                "Amount in Local Currency Rounded"
+            ].eq(0),
+            0.0,
+        )
+
+        stage_started = perf_counter()
+
+        output = _add_usd_amount(
+            complete_population,
+            master_dataframe,
+            fx_dataframe,
+        )
+
+        print(
+            "GL11 complete-journal optional FX "
+            "seconds: "
+            f"{perf_counter() - stage_started:.2f}"
+        )
+
+        output[
+            "Amount in Reporting Currency Rounded"
+        ] = _round_half_up_series(
+            output[
+                "Amount in Reporting Currency"
+            ]
+        )
+
+        output[
+            "Amount in Reporting Currency Rounded"
+        ] = output[
+            "Amount in Reporting Currency Rounded"
+        ].mask(
+            output[
+                "Amount in Reporting Currency Rounded"
+            ].eq(0),
+            0.0,
+        )
+
+        missing_reporting_count = int(
+            output[
+                "Amount in Reporting Currency"
+            ].isna().sum()
+        )
+
+        company_names = (
+            build_company_name_map(
+                master_dataframe
+            )
+            if not master_dataframe.empty
+            else {}
+        )
+
+        account_names = (
+            build_gl_account_name_map(
+                master_dataframe
+            )
+            if not master_dataframe.empty
+            else {}
+        )
+
+        output["Company Name"] = (
+            output["Company Code"]
+            .map(company_names)
+            .fillna("")
+        )
+
+        output[
+            "GL Account Description"
+        ] = (
+            output["GL Account"]
+            .map(account_names)
+            .fillna("")
+        )
+
+        output["Report Currency"] = ""
+
+        converted_mask = output[
+            "Amount in Reporting Currency"
+        ].notna()
+
+        output.loc[
+            converted_mask,
+            "Report Currency",
+        ] = REPORT_CURRENCY
+
         output["Create User Name"] = ""
         output["Approver User Name"] = ""
-        output["Fiscal Period"] = output["Posting Date"].dt.strftime("%Y-%m").fillna("")
-        output["Transaction Code Description"] = ""
-        amount_key = output["Amount in Reporting Currency Rounded"].map(lambda value: f"{value:.2f}")
-        output["Duplicate Key"] = output["Company Code"] + " | " + output["Effective Description"] + " | " + amount_key
-        output = output.sort_values(group_key + ["Fiscal Year", "Document Number", "Line Number"], kind="stable").reset_index(drop=True)
-        output = output[OUTPUT_COLUMNS]
 
-    print(f"GL11 duplicate detection seconds: {perf_counter() - stage_started:.2f}")
-    print(f"GL11 rows without Company Code: {invalid_company}")
-    print(f"GL11 rows without Effective Description: {invalid_description}")
-    print(f"GL11 rows with reporting amount: {available.sum()}")
-    print(f"GL11 rows without reporting amount: {(~available).sum()}")
-    print(f"GL11 rows with rounded zero amount: {working['Amount in Reporting Currency Rounded'].eq(0).sum()}")
-    print(f"GL11 duplicate keys: {len(duplicate_groups)}")
-    print(f"GL11 output rows: {len(output)}")
+        output["Fiscal Period"] = (
+            output["Posting Date"]
+            .dt.strftime("%Y-%m")
+            .fillna("")
+        )
+
+        output[
+            "Transaction Code Description"
+        ] = ""
+
+        output["_LINE_SORT_NUMERIC"] = (
+            pd.to_numeric(
+                output["Line Number"],
+                errors="coerce",
+            )
+        )
+
+        output["_LINE_SORT_TEXT"] = (
+            output["Line Number"]
+            .fillna("")
+            .astype(str)
+        )
+
+        output = (
+            output.sort_values(
+                [
+                    "Posting Date",
+                    "Company Code",
+                    "Fiscal Year",
+                    "Document Number",
+                    "_LINE_SORT_NUMERIC",
+                    "_LINE_SORT_TEXT",
+                ],
+                kind="stable",
+                na_position="last",
+            )
+            .drop(
+                columns=[
+                    "_LINE_SORT_NUMERIC",
+                    "_LINE_SORT_TEXT",
+                ]
+            )
+            .reset_index(drop=True)
+        )
+
+        for column in OUTPUT_COLUMNS:
+            if column not in output.columns:
+                output[column] = ""
+
+        output = output[
+            OUTPUT_COLUMNS
+        ].copy()
+
+        trigger_count = int(
+            (
+                output["Match Reason"]
+                != (
+                    "Complete journal - "
+                    "matched on another line"
+                )
+            ).sum()
+        )
+
+        companion_count = int(
+            (
+                output["Match Reason"]
+                == (
+                    "Complete journal - "
+                    "matched on another line"
+                )
+            ).sum()
+        )
+
+        matched_journal_count = int(
+            output[
+                journal_key
+            ].drop_duplicates().shape[0]
+        )
+
+    print(
+        "GL11 rows without Company Code: "
+        f"{invalid_company}"
+    )
+
+    print(
+        "GL11 rows without Effective Description: "
+        f"{invalid_description}"
+    )
+
+    print(
+        "GL11 rows without complete journal/line key: "
+        f"{invalid_journal_key}"
+    )
+
+    print(
+        "GL11 rows with valid local amount: "
+        f"{int(available.sum())}"
+    )
+
+    print(
+        "GL11 rows without valid local amount: "
+        f"{int((~available).sum())}"
+    )
+
+    print(
+        "GL11 rows with rounded local zero amount: "
+        f"{int(working['Amount in Local Currency Rounded'].eq(0).sum())}"
+    )
+
+    print(
+        "GL11 local-currency duplicate keys: "
+        f"{len(duplicate_groups)}"
+    )
+
+    print(
+        "GL11 trigger lines: "
+        f"{trigger_count}"
+    )
+
+    print(
+        "GL11 matched distinct journals: "
+        f"{matched_journal_count}"
+    )
+
+    print(
+        "GL11 complementary complete-journal lines: "
+        f"{companion_count}"
+    )
+
+    print(
+        "GL11 complete-journal output rows: "
+        f"{len(output)}"
+    )
+
+    print(
+        "GL11 output rows without optional "
+        "FX conversion: "
+        f"{missing_reporting_count}"
+    )
+
     return output
 
 
@@ -706,25 +1391,174 @@ def write_gl11_output(output_dataframe, context):
 
 
 def run_gl_011(context):
-    """Execute GL_011 and write or replace only the GL11 worksheet."""
+    """
+    Execute GL11 using local currency and report complete matched journals.
+    """
     started = perf_counter()
-    print("=" * 80)
-    print("Running GL_011 - Potential Duplicate General Journals: Same Description And Amount")
-    print("LHA logic: Company + Effective Description + signed USD amount rounded to 2 decimals; distinct journals > 1")
 
-    bsis = load_gl_bsis_data(context)
-    bsas = load_gl_bsas_data(context)
-    master = load_gl_master_data(context)
-    fx_rates = load_gl_fx_rates_data(context)
+    print("=" * 80)
+
+    print(
+        "Running GL_011 - Potential Duplicate "
+        "General Journals: Same Description "
+        "And Amount"
+    )
+
+    print(
+        "GL11 detection key: Company Code + "
+        "strict Effective Description + signed "
+        "local-currency amount rounded to "
+        "2 decimals"
+    )
+
+    print(
+        "GL11 journal key: Company Code + "
+        "Fiscal Year + Document Number"
+    )
+
+    print(
+        "GL11 description rule: Line Text with "
+        "Document Text fallback; strip only"
+    )
+
+    print(
+        "GL11 amount rule: signed local amount "
+        "with ROUND_HALF_UP"
+    )
+
+    print(
+        "GL11 FX rule: reporting currency is "
+        "informational only and does not participate "
+        "in duplicate detection"
+    )
+
+    print(
+        "GL11 output rule: all accounting positions "
+        "of every matched journal are reported"
+    )
+
+    bsis = load_gl_bsis_data(
+        context
+    )
+
+    bsas = load_gl_bsas_data(
+        context
+    )
+
+    master = load_gl_master_data(
+        context
+    )
+
+    fx_rates = load_gl_fx_rates_data(
+        context
+    )
 
     if bsis.empty and bsas.empty:
-        raise FileNotFoundError("GL11 requires BSIS and/or BSAS journal input.")
+        raise FileNotFoundError(
+            "GL11 requires BSIS and/or BSAS "
+            "journal input."
+        )
 
-    result = create_gl11_duplicate_journals(bsis, bsas, master, fx_rates, context)
-    write_gl11_output(result, context)
-    print(f"GL11 companies reported: {result['Company Code'].nunique() if not result.empty else 0}")
-    print(f"GL11 effective descriptions reported: {result['Effective Description'].nunique() if not result.empty else 0}")
-    print(f"GL11 elapsed seconds: {perf_counter() - started:.2f}")
+    result = create_gl11_duplicate_journals(
+        bsis,
+        bsas,
+        master,
+        fx_rates,
+        context,
+    )
+
+    write_gl11_output(
+        result,
+        context,
+    )
+
+    if result.empty:
+        company_count = 0
+        description_count = 0
+        journal_count = 0
+        trigger_count = 0
+        companion_count = 0
+    else:
+        company_count = (
+            result["Company Code"].nunique()
+        )
+
+        trigger_rows = result[
+            result["Match Reason"]
+            != (
+                "Complete journal - "
+                "matched on another line"
+            )
+        ]
+
+        description_count = (
+            trigger_rows[
+                "Effective Description"
+            ].nunique()
+        )
+
+        journal_count = (
+            result[
+                [
+                    "Company Code",
+                    "Fiscal Year",
+                    "Document Number",
+                ]
+            ]
+            .drop_duplicates()
+            .shape[0]
+        )
+
+        trigger_count = len(
+            trigger_rows
+        )
+
+        companion_count = int(
+            (
+                result["Match Reason"]
+                == (
+                    "Complete journal - "
+                    "matched on another line"
+                )
+            ).sum()
+        )
+
+    print(
+        "GL11 companies reported: "
+        f"{company_count}"
+    )
+
+    print(
+        "GL11 triggering effective descriptions "
+        "reported: "
+        f"{description_count}"
+    )
+
+    print(
+        "GL11 distinct journals reported: "
+        f"{journal_count}"
+    )
+
+    print(
+        "GL11 triggering lines reported: "
+        f"{trigger_count}"
+    )
+
+    print(
+        "GL11 complementary lines reported: "
+        f"{companion_count}"
+    )
+
+    print(
+        "GL11 final complete-journal rows: "
+        f"{len(result)}"
+    )
+
+    print(
+        "GL11 elapsed seconds: "
+        f"{perf_counter() - started:.2f}"
+    )
+
     return result
 
 

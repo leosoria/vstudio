@@ -985,7 +985,7 @@ def run_cd_004(context):
         print("WARNING: CD_004 generated 0 rows.")
         print("Possible causes:")
         print("- No vendors met the high payment count threshold.")
-        print("- No rows with D/C = S were found.")
+        print("- No clean rows with D/C = S, Estorno c/ blank and Estorno blank were found.")
         print("- COMPANIES filter does not match Empr values.")
         print("- The input file is empty or the wrong sheet was read.")
         print("- The module PARAM1 matched the wrong input file.")

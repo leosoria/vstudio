@@ -1,4 +1,4 @@
-"""PO10 - diferencias de material/cantidad entre PO y PR vinculada (LBR SAP ECC)."""
+﻿"""PO10 - diferencias de material/cantidad entre PO y PR vinculada (LBR SAP ECC)."""
 
 from time import perf_counter
 
@@ -14,6 +14,8 @@ from core.po_common import (
     parse_config_companies,
     parse_config_date,
     write_control_sheet,
+    PR_GR_INPUT_PREFIX,
+    find_period_input_file,
 )
 
 
@@ -99,7 +101,7 @@ def _read(
         )
     except PermissionError as error:
         raise PermissionError(
-            f"{CONTROL_ID}: el archivo está abierto o bloqueado: {path}"
+            f"{CONTROL_ID}: el archivo estÃ¡ abierto o bloqueado: {path}"
         ) from error
 
     raw = (
@@ -159,7 +161,7 @@ def _filter_scope(
     context,
     source,
 ):
-    """Normaliza compañía y aplica CONFIG COMPANIES/FROM/TO."""
+    """Normaliza compaÃ±Ã­a y aplica CONFIG COMPANIES/FROM/TO."""
     result = dataframe.copy()
 
     result["Company"] = (
@@ -210,7 +212,7 @@ def _filter_scope(
         raise ValueError(
             f"{CONTROL_ID}: {source} contiene "
             f"{int(invalid_date.sum())} "
-            f"fechas inválidas en {date_column}."
+            f"fechas invÃ¡lidas en {date_column}."
         )
 
     date_from = parse_config_date(
@@ -312,7 +314,7 @@ def _deduplicate(
 
 
 def _load_po(context):
-    """Carga las líneas de PO que poseen una referencia completa a PR."""
+    """Carga las lÃ­neas de PO que poseen una referencia completa a PR."""
     dataframe, metrics = _read(
         context=context,
         input_prefix=PO_INPUT_PREFIX,
@@ -341,7 +343,7 @@ def _load_po(context):
         .map(normalize_text)
     )
 
-    # En ECC, BANFN vacío/0 y BNFPO vacío/0 representan "sin PR".
+    # En ECC, BANFN vacÃ­o/0 y BNFPO vacÃ­o/0 representan "sin PR".
     missing_pr_number = pr_number.isin(
         {
             "",
@@ -443,7 +445,7 @@ def _load_po(context):
 
 
 def _load_pr(context):
-    """Carga y valida la población de líneas de PR."""
+    """Carga y valida la poblaciÃ³n de lÃ­neas de PR."""
     dataframe, metrics = _read(
         context=context,
         input_prefix=PR_LINES_INPUT_PREFIX,
@@ -550,7 +552,7 @@ def _exceptions(
     po,
     pr,
 ):
-    """Cruza PO con PR y devuelve solamente diferencias."""
+    """Reporta solamente POs cuya cantidad supera la cantidad de la PR."""
     joined = po.merge(
         pr[
             KEY
@@ -575,6 +577,8 @@ def _exceptions(
         )
     )
 
+    # Qty Difference = PO Quantity - PR Quantity.
+    # Positivo significa que la cantidad de la PO supera a la PR.
     joined["Qty Difference"] = (
         joined["PO Quantity"]
         - joined["PR Quantity"]
@@ -585,19 +589,17 @@ def _exceptions(
         .eq("N")
     )
 
-    quantity_difference = (
+    po_quantity_above_pr = (
         joined["Qty Difference"]
-        .ne(0)
+        .gt(0)
     )
 
-    exceptions = (
-        item_difference
-        | quantity_difference
-    )
-
+    # Nueva regla:
+    # solamente PR Quantity < PO Quantity.
+    # Las diferencias de material se miden, pero no generan excepción.
     result = (
         joined.loc[
-            exceptions,
+            po_quantity_above_pr,
             OUTPUT_COLUMNS,
         ]
         .sort_values(
@@ -618,23 +620,22 @@ def _exceptions(
             len(po)
             - len(joined)
         ),
-        "Rows with item difference": int(
+        "Matched rows with different item": int(
             item_difference.sum()
         ),
-        "Rows with quantity difference": int(
-            quantity_difference.sum()
+        "Rows with PO quantity above PR": int(
+            po_quantity_above_pr.sum()
         ),
         "Exception rows": len(result),
     }
 
     return result, metrics
 
-
 def _print_metrics(
     title,
     metrics,
 ):
-    """Imprime métricas escalares sin trabajo analítico adicional."""
+    """Imprime mÃ©tricas escalares sin trabajo analÃ­tico adicional."""
     print(title)
 
     for name, value in metrics.items():
@@ -682,7 +683,7 @@ def run_po_010(context):
         - started
     )
 
-    # PO10 no utiliza importes ni conversión monetaria.
+    # PO10 no utiliza importes ni conversiÃ³n monetaria.
     timing["FX"] = 0.0
 
     started = perf_counter()
@@ -745,7 +746,7 @@ def run_po_010(context):
     if not po_metrics["vendor_name_available"]:
         print()
         print(
-            "Audit warning: Vendor Name queda vacío porque PO Lines "
+            "Audit warning: Vendor Name queda vacÃ­o porque PO Lines "
             "no contiene LFA1-NAME1/Vendor Name."
         )
 
@@ -793,3 +794,4 @@ def run_po_010(context):
 
 
 run = run_po_010
+

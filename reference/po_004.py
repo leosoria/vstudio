@@ -3,7 +3,7 @@
 The control independently reads the original PO Lines and PO GR SAP ECC
 exports, associates goods-receipt movements with their purchase-order line,
 and reports lines whose first GR posting date predates the PO document date.
-Its output follows the LHA PO04 detail contract and replaces only sheet PO04.
+Its output follows the PO04 detail contract and replaces only sheet PO04.
 """
 
 from pathlib import Path
@@ -26,6 +26,8 @@ from core.po_common import (
     normalize_text,
     resolve_sheet_name,
     write_control_sheet,
+    find_period_input_file,
+    PR_GR_INPUT_PREFIX,
 )
 
 
@@ -146,7 +148,7 @@ PO_LINE_KEY = [
     "PO Line",
 ]
 
-LHA_OUTPUT_COLUMNS = [
+OUTPUT_COLUMNS = [
     "CoCo",
     "Company",
     "PO Number",
@@ -451,7 +453,7 @@ def load_gr_movements(context):
 
 
 def aggregate_gr_movements(gr_movements):
-    """Build the LHA one-row-per-PO-line GR fields from movement history."""
+    """Build the one-row-per-PO-line GR fields from movement history."""
     ordered = gr_movements.sort_values(
         PO_LINE_KEY
         + [
@@ -529,7 +531,7 @@ def build_po04_exceptions(
     po_lines,
     gr_summary,
 ):
-    """Join PO and GR independently and apply the exact LHA date test."""
+    """Join PO and GR independently and apply the exact date test."""
     unique_po_lines, _ = prepare_unique_po_lines(
         po_lines
     )
@@ -675,8 +677,8 @@ def add_document_date_usd_fields(
     return result
 
 
-def build_lha_output(exceptions):
-    """Return PO04 detail with the exact LHA column names and order."""
+def build_output(exceptions):
+    """Return PO04 detail with the exact column names and order."""
     output = exceptions.copy()
 
     output["CoCo"] = output.get(
@@ -717,19 +719,19 @@ def build_lha_output(exceptions):
         )
     )
 
-    for column in LHA_OUTPUT_COLUMNS:
+    for column in OUTPUT_COLUMNS:
         if column not in output.columns:
             output[column] = ""
 
     output = output.loc[
         :,
-        LHA_OUTPUT_COLUMNS,
+        OUTPUT_COLUMNS,
     ]
 
-    if list(output.columns) != LHA_OUTPUT_COLUMNS:
+    if list(output.columns) != OUTPUT_COLUMNS:
         raise AssertionError(
             f"{CONTROL_ID} output columns do not match "
-            "the LHA PO04 contract."
+            "the PO04 contract."
         )
 
     return output
@@ -760,7 +762,7 @@ def run_po_004(context):
         load_gl_fx_rates_data(context),
     )
 
-    output = build_lha_output(
+    output = build_output(
         exceptions
     )
 

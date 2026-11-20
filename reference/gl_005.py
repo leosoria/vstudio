@@ -1,7 +1,7 @@
 """
 GL_005 - General Ledger Accounts Created In The Last Three Months.
 
-LHA logic:
+Logic:
 - Extracts general ledger accounts created in the last three months.
 - Uses LBR GL_MD as the main source.
 - FxRates is optional and is only used if balance columns are available in the master data.

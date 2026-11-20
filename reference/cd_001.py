@@ -60,28 +60,45 @@ SHEET_NAME = "CD01"
 REQUIRED_COLUMNS = {
     "company_code": [
         "Empr",
+        "CoCd",
     ],
     "header_accounting_document": [
         "Nº doc.",
         "Nº doc",
+        "DocumentNo",
     ],
     "vendor_code": [
         "Fornecedor",
+        "Vendor",
     ],
     "clearing_date": [
         "Compensaç.",
         "Compensaç",
         "Compensac.",
         "Compensac",
+        "Clearing",
     ],
     "clearing_document": [
         "DocCompens",
+        "Clrng doc.",
+        "Clrng doc",
     ],
     "debit_credit_indicator": [
         "D/C",
     ],
     "amount_document_original": [
         "Montante",
+        "Amount",
+    ],
+    "reversal_document": [
+        "Estorno c/",
+        "Estorno c",
+        "Rev. with",
+        "Rev with",
+    ],
+    "reversal_indicator": [
+        "Estorno",
+        "Reversal",
     ],
 }
 
@@ -89,61 +106,77 @@ REQUIRED_COLUMNS = {
 OPTIONAL_COLUMNS = {
     "company_name": [
         "Nome da firma",
+        "Company Name",
     ],
     "vendor_name": [
         "Nome 1",
+        "Name 1",
     ],
     "line_document_date": [
         "Data doc..1",
         "Data doc.1",
         "Data doc1",
+        "Doc. Date.1",
+        "Doc Date.1",
     ],
     "header_document_date": [
         "Data doc.",
         "Data doc",
+        "Doc. Date",
+        "Doc Date",
     ],
     "line_currency": [
         "Moeda",
+        "Crcy",
     ],
     "company_main_currency": [
         "Moeda.4",
+        "Crcy.4",
         "Moeda.3",
+        "Crcy.3",
         "Moeda.2",
+        "Crcy.2",
         "Moeda.1",
+        "Crcy.1",
     ],
     "line_reference": [
         "Referência.1",
         "Referencia.1",
+        "Reference.1",
     ],
     "header_reference": [
         "Referência",
         "Referencia",
+        "Reference",
     ],
     "reference_key": [
         "Chv.ref.",
         "Chv.ref",
+        "Ref. Key",
+        "Ref Key",
     ],
     "transaction_code": [
         "CódT",
         "CodT",
+        "TCode",
     ],
     "payment_method": [
         "MP",
+        "PM",
     ],
     "line_accounting_document": [
         "Nº doc..1",
         "Nº doc.1",
+        "DocumentNo.1",
     ],
-    "reversal_document": [
-        "Estorno c/",
-        "Estorno c",
+    "reversal_year": [
+        "Ano",
+        "Year.2",
     ],
     "reversal_reason": [
         "Motiv.est",
         "Motiv est",
-    ],
-    "reversal_indicator": [
-        "Estorno",
+        "Reason",
     ],
 }
 
@@ -309,36 +342,38 @@ def is_blank_value(value):
     return value_text == ""
 
 
-def build_not_reversed_mask(dataframe, optional_columns):
+def build_not_reversed_mask(dataframe, required_columns):
     """
-    Build mask to exclude reversed/canceled payment rows.
+    Build the mask that retains only non-reversed payment rows.
 
     Rule:
-    - If Estorno c/ is populated, exclude.
-    - If Estorno is populated, exclude.
+    - Reversal document must be blank.
+    - Reversal indicator must be blank.
 
-    Valid payments must have both fields blank.
+    Both reversal columns are required. If either field is missing
+    from the SAP input, required-column validation must stop CD001
+    before an output is generated.
     """
-    reversal_document_column = optional_columns.get("reversal_document")
-    reversal_indicator_column = optional_columns.get("reversal_indicator")
+    reversal_document_column = required_columns[
+        "reversal_document"
+    ]
 
-    if reversal_document_column is None:
-        reversal_document_blank = pd.Series(
-            [True] * len(dataframe),
-            index=dataframe.index,
-        )
-    else:
-        reversal_document_blank = dataframe[reversal_document_column].apply(is_blank_value)
+    reversal_indicator_column = required_columns[
+        "reversal_indicator"
+    ]
 
-    if reversal_indicator_column is None:
-        reversal_indicator_blank = pd.Series(
-            [True] * len(dataframe),
-            index=dataframe.index,
-        )
-    else:
-        reversal_indicator_blank = dataframe[reversal_indicator_column].apply(is_blank_value)
+    reversal_document_blank = dataframe[
+        reversal_document_column
+    ].apply(is_blank_value)
 
-    return reversal_document_blank & reversal_indicator_blank
+    reversal_indicator_blank = dataframe[
+        reversal_indicator_column
+    ].apply(is_blank_value)
+
+    return (
+        reversal_document_blank
+        & reversal_indicator_blank
+    )
 
 
 def choose_counter_reference(row):
@@ -613,7 +648,7 @@ def build_cd_001_dataframe(source_dataframe, context):
 
     not_reversed_mask = build_not_reversed_mask(
         dataframe=payment_dataframe,
-        optional_columns=optional_columns,
+        required_columns=required_columns,
     )
 
     reversed_payment_rows = payment_dataframe[~not_reversed_mask].copy()
@@ -854,7 +889,10 @@ def run_cd_001(context):
         print("Possible causes:")
         print("- No rows with D/C = S were found.")
         print("- All D/C = S rows were reversed/canceled.")
-        print("- COMPANIES filter does not match Empr values.")
+        print(
+            "- COMPANIES filter does not match the "
+            "SAP company-code values."
+        )
         print("- The input file is empty or the wrong sheet was read.")
         print("- The input file name does not match LBR CA_YYYYMMDD.")
         print()

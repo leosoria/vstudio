@@ -1,10 +1,12 @@
 """
 GL_004 - General Journals Created And Approved By The Same User.
 
-SAP LBR proxy logic:
-- Creator ID = BKPF-PPNAM, exported in Portuguese as "Pré-edição".
-- Approver ID = BKPF-USNAM, exported in Portuguese as "Nome do usuário".
-- Reports journal lines where Creator ID and Approver ID are the same non-blank user.
+SAP LBR workflow logic:
+- Creator ID = BKPF-PPNAM, exported as "Pré-edição".
+- Approver ID = actual human agent from the GL04 workflow extract.
+- Workflow document and company are parsed from the exact work-item text.
+- Completed dialog work items processed by WF-BATCH are not approvals.
+- Reports journal lines where Creator ID matches a valid workflow approver.
 
 This control is independent and writes/replaces only the GL04 worksheet.
 """
@@ -22,6 +24,7 @@ from core.gl_common import (
     load_gl_bsis_data,
     load_gl_fx_rates_data,
     load_gl_master_data,
+    load_gl04_workflow_data,
     normalize_company_output,
     normalize_fx_rates,
     normalize_text,
@@ -48,7 +51,6 @@ REQUIRED_COLUMNS = {
     "posting_date": ["Dt.lçto.", "Dt.lçto", "Dt.lcto.", "Dt.lcto", "BUDAT", "BKPF-BUDAT"],
     "entry_date": ["Dt.entr.", "Dt.entr", "CPUDT", "BKPF-CPUDT"],
     "entry_time": ["Hora", "CPUTM", "BKPF-CPUTM"],
-    "approver_user": ["Nome do usuário", "Nome do usuario", "USNAM", "BKPF-USNAM"],
     "creator_user": [
         "Pré-edição",
         "Pre-edição",
@@ -71,6 +73,45 @@ REQUIRED_COLUMNS = {
     "amount_local_currency": ["Montante em MI", "DMBTR", "BSIS-DMBTR", "BSAS-DMBTR"],
     "amount_document_currency": ["Montante", "WRBTR", "BSIS-WRBTR", "BSAS-WRBTR"],
     "line_text": ["Texto", "SGTXT", "BSIS-SGTXT", "BSAS-SGTXT"],
+}
+
+
+WORKFLOW_REQUIRED_COLUMNS = {
+    "work_item_type": [
+        "Type",
+        "Ty",
+        "WI_TYPE",
+    ],
+    "work_item_text": [
+        "Work item text",
+        "Work Item Text",
+        "WI_TEXT",
+    ],
+    "technical_status": [
+        "Technical Status",
+        "Status",
+        "WI_STAT",
+    ],
+    "actual_agent": [
+        "Actual (last) agent",
+        "Actual Agent",
+        "WI_AAGENT",
+    ],
+}
+
+
+WORKFLOW_DOCUMENT_TEXT_PATTERN = (
+    r"(?i)^\s*"
+    r"libera(?:ção|cao)\s+do\s+documento\s+"
+    r"(?P<document_number>\d+)\s+"
+    r"empresa\s+"
+    r"(?P<company_code>\d+)"
+    r"\s*$"
+)
+
+
+TECHNICAL_WORKFLOW_AGENTS = {
+    "WF-BATCH",
 }
 
 
@@ -223,11 +264,20 @@ def clean_text_series(series):
 
 def normalize_company_series(series):
     result = clean_text_series(series)
-    numeric_mask = result.str.fullmatch(r"\d+")
-    result = result.where(
-        ~numeric_mask,
-        result.astype("Int64").astype(str),
+    numeric_mask = result.str.fullmatch(
+        r"\d+",
+        na=False,
     )
+
+    if numeric_mask.any():
+        result.loc[numeric_mask] = (
+            pd.to_numeric(
+                result.loc[numeric_mask],
+                errors="raise",
+            )
+            .astype("Int64")
+            .astype(str)
+        )
 
     return result
 
@@ -362,6 +412,165 @@ def resolve_optional_columns(source_dataframe):
     return resolved_columns
 
 
+def prepare_workflow_approvers(
+    workflow_dataframe,
+):
+    """
+    Return valid company, document and human-agent combinations.
+
+    The workflow export does not contain the fiscal year. The caller
+    therefore resolves fiscal-year ambiguity against the journal inputs.
+    """
+    if workflow_dataframe.empty:
+        return set()
+
+    required_columns = require_columns(
+        dataframe=workflow_dataframe,
+        required_columns=(
+            WORKFLOW_REQUIRED_COLUMNS
+        ),
+        source_name="GL04 Workflow",
+    )
+
+    work_item_type = clean_text_series(
+        workflow_dataframe[
+            required_columns[
+                "work_item_type"
+            ]
+        ]
+    ).str.upper()
+
+    technical_status = clean_text_series(
+        workflow_dataframe[
+            required_columns[
+                "technical_status"
+            ]
+        ]
+    ).str.upper()
+
+    actual_agent = clean_text_series(
+        workflow_dataframe[
+            required_columns[
+                "actual_agent"
+            ]
+        ]
+    ).str.upper()
+
+    work_item_text = clean_text_series(
+        workflow_dataframe[
+            required_columns[
+                "work_item_text"
+            ]
+        ]
+    )
+
+    parsed_document = work_item_text.str.extract(
+        WORKFLOW_DOCUMENT_TEXT_PATTERN,
+        expand=True,
+    )
+
+    valid_mask = (
+        work_item_type.eq("W")
+        & technical_status.eq("COMPLETED")
+        & actual_agent.ne("")
+        & ~actual_agent.isin(
+            TECHNICAL_WORKFLOW_AGENTS
+        )
+        & parsed_document[
+            "document_number"
+        ].notna()
+        & parsed_document[
+            "company_code"
+        ].notna()
+    )
+
+    valid_workflow = pd.DataFrame(
+        {
+            "Company": normalize_company_series(
+                parsed_document[
+                    "company_code"
+                ]
+            ),
+            "Document": normalize_code_series(
+                parsed_document[
+                    "document_number"
+                ]
+            ),
+            "Approver": actual_agent,
+        },
+        index=workflow_dataframe.index,
+    )
+
+    valid_workflow = valid_workflow[
+        valid_mask
+    ].drop_duplicates().copy()
+
+    print(
+        "GL04 Workflow rows loaded: "
+        f"{len(workflow_dataframe)}"
+    )
+    print(
+        "GL04 valid human approval rows: "
+        f"{len(valid_workflow)}"
+    )
+    print(
+        "GL04 workflow rows excluded: "
+        f"{len(workflow_dataframe) - len(valid_workflow)}"
+    )
+
+    return {
+        (
+            row.Company,
+            row.Document,
+            row.Approver,
+        )
+        for row in valid_workflow.itertuples(
+            index=False
+        )
+    }
+
+
+def get_workflow_match_mask(
+    prepared_dataframe,
+    required_columns,
+    workflow_approvers,
+):
+    creator_user = clean_text_series(
+        prepared_dataframe[
+            required_columns[
+                "creator_user"
+            ]
+        ]
+    ).str.upper()
+
+    company_code = prepared_dataframe[
+        "_SAP_COMPANY_CODE"
+    ]
+
+    document_number = prepared_dataframe[
+        "_SAP_DOCUMENT_NUMBER"
+    ]
+
+    workflow_keys = pd.Series(
+        list(
+            zip(
+                company_code,
+                document_number,
+                creator_user,
+            )
+        ),
+        index=prepared_dataframe.index,
+        dtype="object",
+    )
+
+    return (
+        creator_user.ne("")
+        & workflow_keys.isin(
+            workflow_approvers
+        )
+    )
+
+
 def build_company_currency_map(master_dataframe):
     if master_dataframe.empty:
         return {}
@@ -490,14 +699,7 @@ def build_header_total_map(header_total_base_dataframe):
     return grouped["Header Total Local"]
 
 
-def get_same_creator_approver_mask(prepared_dataframe, required_columns):
-    creator_user = clean_text_series(prepared_dataframe[required_columns["creator_user"]]).str.upper()
-    approver_user = clean_text_series(prepared_dataframe[required_columns["approver_user"]]).str.upper()
-
-    return (creator_user != "") & (approver_user != "") & (creator_user == approver_user)
-
-
-def build_lha_like_gl04_lines(
+def build_gl04_lines(
     prepared_dataframe,
     required_columns,
     optional_columns,
@@ -600,7 +802,11 @@ def build_lha_like_gl04_lines(
             "Header Total USD": pd.NA,
             "Creator ID": clean_text_series(prepared_dataframe[required_columns["creator_user"]]),
             "Creator Name": "",
-            "Approver ID": clean_text_series(prepared_dataframe[required_columns["approver_user"]]),
+            "Approver ID": clean_text_series(
+                prepared_dataframe[
+                    "_WORKFLOW_APPROVER"
+                ]
+            ),
             "Approver Name": "",
             "Period Code": period_code,
             "Period Name": period_code,
@@ -715,7 +921,13 @@ def add_usd_fields(line_dataframe, fx_dataframe):
     return result
 
 
-def create_gl04_lines_for_source(source_dataframe, master_dataframe, context, source_name):
+def create_gl04_lines_for_source(
+    source_dataframe,
+    master_dataframe,
+    workflow_approvers,
+    context,
+    source_name,
+):
     if source_dataframe.empty:
         return pd.DataFrame(columns=OUTPUT_COLUMNS), pd.DataFrame()
 
@@ -733,29 +945,49 @@ def create_gl04_lines_for_source(source_dataframe, master_dataframe, context, so
         required_columns=required_columns,
     )
 
-    print(f"{source_name} identifying same creator and approver journal lines before output build...")
+    print(
+        f"{source_name} identifying journals "
+        "where creator matches a workflow approver..."
+    )
 
-    same_user_mask = get_same_creator_approver_mask(
+    same_user_mask = get_workflow_match_mask(
         prepared_dataframe=prepared_dataframe,
         required_columns=required_columns,
+        workflow_approvers=workflow_approvers,
     )
-    same_user_dataframe = prepared_dataframe[same_user_mask].copy()
 
-    print(f"{source_name} same creator and approver journal lines kept: {len(same_user_dataframe)}")
+    same_user_dataframe = prepared_dataframe[
+        same_user_mask
+    ].copy()
+
+    same_user_dataframe[
+        "_WORKFLOW_APPROVER"
+    ] = clean_text_series(
+        same_user_dataframe[
+            required_columns[
+                "creator_user"
+            ]
+        ]
+    ).str.upper()
+
+    print(
+        f"{source_name} creator/workflow-approver "
+        f"journal lines kept: {len(same_user_dataframe)}"
+    )
 
     if same_user_dataframe.empty:
         return pd.DataFrame(columns=OUTPUT_COLUMNS), header_total_base_dataframe
 
-    print(f"{source_name} creating LHA-like GL04 line rows...")
+    print(f"{source_name} creating GL04 line rows...")
 
-    output_dataframe = build_lha_like_gl04_lines(
+    output_dataframe = build_gl04_lines(
         prepared_dataframe=same_user_dataframe,
         required_columns=required_columns,
         optional_columns=optional_columns,
         master_dataframe=master_dataframe,
     )
 
-    print(f"{source_name} LHA-like GL04 line rows created: {len(output_dataframe)}")
+    print(f"{source_name} GL04 line rows created: {len(output_dataframe)}")
 
     return output_dataframe, header_total_base_dataframe
 
@@ -763,12 +995,25 @@ def create_gl04_lines_for_source(source_dataframe, master_dataframe, context, so
 def create_gl04_same_creator_approver_journals(
     bsis_dataframe,
     bsas_dataframe,
+    workflow_dataframe,
     master_dataframe,
     fx_dataframe,
     context,
 ):
     output_frames = []
     header_total_base_frames = []
+
+    workflow_approvers = (
+        prepare_workflow_approvers(
+            workflow_dataframe
+        )
+    )
+
+    print(
+        "GL04 distinct workflow "
+        "company/document/approver combinations: "
+        f"{len(workflow_approvers)}"
+    )
 
     for source_name, source_dataframe in (
         ("BSIS", bsis_dataframe),
@@ -777,6 +1022,7 @@ def create_gl04_same_creator_approver_journals(
         source_output_dataframe, source_header_total_base_dataframe = create_gl04_lines_for_source(
             source_dataframe=source_dataframe,
             master_dataframe=master_dataframe,
+            workflow_approvers=workflow_approvers,
             context=context,
             source_name=source_name,
         )
@@ -810,6 +1056,41 @@ def create_gl04_same_creator_approver_journals(
         result = add_usd_fields(result, fx_dataframe)
     elif fx_dataframe.empty:
         print("FxRates input was not found. GL04 USD columns will remain blank.")
+
+    exception_document_count = (
+        result["TransId"].nunique()
+        if not result.empty
+        else 0
+    )
+
+    print()
+    print("GL04 control summary")
+    print("--------------------")
+    print(
+        "Rule: BKPF-PPNAM = "
+        "Workflow Actual Agent"
+    )
+    print(
+        "BKPF-USNAM is not used "
+        "as workflow approver."
+    )
+    print(
+        "Reported: creator matches a valid "
+        "human workflow approver."
+    )
+    print(
+        "Not reported: creator and workflow "
+        "approver are different."
+    )
+    print(
+        "Exception documents: "
+        f"{exception_document_count}"
+    )
+    print(
+        "Exception journal lines: "
+        f"{len(result)}"
+    )
+    print()
 
     return result[OUTPUT_COLUMNS].copy()
 
@@ -872,13 +1153,32 @@ def run_gl_004(context):
     """
     Execute GL_004 and write only the GL04 sheet.
     """
-    print_header("Running GL_004 - General Journals Created And Approved By The Same User")
-    print("Logic: Creator ID = Pré-edição / PPNAM; Approver ID = Nome do usuário / USNAM")
+    print_header(
+        "Running GL_004 - General Journals "
+        "Created And Approved By The Same User"
+    )
+    print(
+        "Logic: Creator ID = Pré-edição / PPNAM; "
+        "Approver ID = Workflow Actual Agent"
+    )
 
-    bsis_dataframe = load_gl_bsis_data(context)
-    bsas_dataframe = load_gl_bsas_data(context)
-    master_dataframe = load_gl_master_data(context)
-    fx_dataframe = load_gl_fx_rates_data(context)
+    bsis_dataframe = load_gl_bsis_data(
+        context
+    )
+    bsas_dataframe = load_gl_bsas_data(
+        context
+    )
+    workflow_dataframe = (
+        load_gl04_workflow_data(
+            context
+        )
+    )
+    master_dataframe = load_gl_master_data(
+        context
+    )
+    fx_dataframe = load_gl_fx_rates_data(
+        context
+    )
 
     if bsis_dataframe.empty and bsas_dataframe.empty:
         raise FileNotFoundError(
@@ -887,9 +1187,16 @@ def run_gl_004(context):
             "- input/LBR GL_JE_BSAS_YYYYMMDD.xlsx"
         )
 
+    if workflow_dataframe.empty:
+        raise FileNotFoundError(
+            "GL04 requires the workflow approval input file:\n"
+            "- input/LBR GL_04_YYYYMMDD.xlsx"
+        )
+
     output_dataframe = create_gl04_same_creator_approver_journals(
         bsis_dataframe=bsis_dataframe,
         bsas_dataframe=bsas_dataframe,
+        workflow_dataframe=workflow_dataframe,
         master_dataframe=master_dataframe,
         fx_dataframe=fx_dataframe,
         context=context,

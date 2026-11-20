@@ -1,7 +1,8 @@
+# IN_INPUT_PREFIXES_V1
 """IN05: period receipts and issues recorded by the same SAP user.
 
 PARAM1: receipts;issues;reversal:original pairs. Empty uses documented defaults.
-Source: SD_INVENTORY directly, independently of SD or other IN results.
+Source: IN_INVENTORY directly, independently of SD or other IN results.
 Scope is entry date; originals are retained even when reversal references exist.
 """
 from collections import Counter, defaultdict
@@ -135,12 +136,12 @@ def read_sources(folder, cutoff, scope, metrics):
         if p.is_file() and not p.name.startswith("~$")
         and p.suffix.lower() in {".xlsx", ".xlsm"}
         and re.fullmatch(
-            "LBRSDINVENTORY" + cutoff.strftime("%Y%m%d") + r"(?:PART\d+|\d+)?",
+            "LBRININVENTORY" + cutoff.strftime("%Y%m%d") + r"(?:PART\d+|\d+)?",
             re.sub(r"[ _-]+", "", p.stem).upper(),
         )
     )
     if not paths:
-        raise FileNotFoundError(f"IN05 missing SD_INVENTORY for cutoff {cutoff:%Y%m%d}; folder={folder}")
+        raise FileNotFoundError(f"IN05 missing IN_INVENTORY for cutoff {cutoff:%Y%m%d}; folder={folder}")
     records = {}
     unique = [
         "CoCd", "Doc. Type", "Pstng Date", "Entry Dte", "Time", "User name",

@@ -54,7 +54,7 @@ AR01_SHEET_NAME = "AR01"
 
 AR01_COLUMNS = [
     "Company",
-    "Clave de operación",
+    "Operation Reference",
     "SAP Customer Number",
     "ERP Customer Code",
     "Customer Name",
@@ -234,7 +234,7 @@ def create_ar01_from_ztfi(ztfi_df, customer_df, intercompany_df, input_data):
         ar_rows.append(
             {
                 "Company": normalize_company_output(row.get("Empresa", "")),
-                "Clave de operación": row.get("Referência", ""),
+                "Operation Reference": row.get("Referência", ""),
                 "SAP Customer Number": sap_customer_number,
                 "ERP Customer Code": erp_customer_code,
                 "Customer Name": row.get("Nome Cli/For", ""),

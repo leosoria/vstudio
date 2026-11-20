@@ -2,7 +2,7 @@
 
 The control identifies different purchase orders with the same company,
 vendor, material and creator when their document dates are within PARAM1 days
-(default: 7). Lines without material are outside the LHA material population.
+(default: 7). Lines without material are outside the material population.
 Orders without a trustworthy creator are excluded and measured. Creator
 coverage below 90% is reported as a scope warning, but it does not prevent the
 control from analysing the eligible population.
@@ -104,6 +104,7 @@ PO01_SOURCE_MAPPING = {
     'PO Number': 'PO Number',
     'PO Line': 'PO Line',
     'Vendor Code': 'Vendor Code',
+    'Vendor Name': 'Vendor Name',
     'PO Doc Date': 'PO Doc Date',
     'PO Doc Currency': 'PO Doc Currency',
     'Item Code': 'Item Code',
@@ -249,7 +250,7 @@ def creator_coverage_is_sufficient(metrics):
 
 
 def prepare_split_scope(dataframe):
-    """Return the LHA material/vendor scope before measuring creator coverage."""
+    """Return the material/vendor scope before measuring creator coverage."""
     prepared = dataframe.copy()
 
     prepared['Vendor Code'] = prepared[
@@ -469,7 +470,7 @@ def build_po01_exceptions(
 
 
 def build_po01_output(exceptions):
-    """Align PO01 detail to LHA columns without fabricating unavailable data."""
+    """Align PO01 detail to columns without fabricating unavailable data."""
     output = pd.DataFrame(
         '',
         index=exceptions.index,

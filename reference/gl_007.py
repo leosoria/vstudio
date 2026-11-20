@@ -197,9 +197,91 @@ def prepare_source_dataframe(source_dataframe, context, source_name):
     return result, required, optional
 
 
-def get_prior_period_mask(dataframe):
-    entry_month_start = dataframe["_ENTRY_DATE"].dt.to_period("M").dt.to_timestamp()
-    return dataframe["_POSTING_DATE"].notna() & dataframe["_ENTRY_DATE"].notna() & (dataframe["_POSTING_DATE"] < entry_month_start)
+def get_gl07_date_boundaries(
+    dataframe,
+):
+    """
+    Calculate the GL07 fiscal-cycle boundaries for every journal line.
+
+    GL07_DYNAMIC_MAY_PREVIOUS_FEB
+
+    The applicable cycle is determined from Entry Date:
+    - May through December: cycle begins May 1 of the same year.
+    - January through April: cycle begins May 1 of the previous year.
+
+    Posting Date must be on or before February 28 preceding that May.
+    The calculation does not use the module TO date.
+    """
+    entry_date = pd.to_datetime(
+        dataframe["_ENTRY_DATE"],
+        errors="coerce",
+    )
+
+    cycle_year = entry_date.dt.year.where(
+        entry_date.dt.month >= 5,
+        entry_date.dt.year - 1,
+    )
+
+    entry_start = pd.to_datetime(
+        {
+            "year": cycle_year,
+            "month": 5,
+            "day": 1,
+        },
+        errors="coerce",
+    )
+
+    posting_cutoff = pd.to_datetime(
+        {
+            "year": cycle_year,
+            "month": 2,
+            "day": 28,
+        },
+        errors="coerce",
+    )
+
+    return (
+        entry_date,
+        entry_start,
+        posting_cutoff,
+    )
+
+
+def get_prior_period_mask(
+    dataframe,
+):
+    """
+    Identify journals entered from May 1 of the applicable cycle and
+    posted on or before February 28 preceding that May.
+    """
+    posting_date = pd.to_datetime(
+        dataframe["_POSTING_DATE"],
+        errors="coerce",
+    )
+
+    (
+        entry_date,
+        entry_start,
+        posting_cutoff,
+    ) = get_gl07_date_boundaries(
+        dataframe
+    )
+
+    return (
+        entry_date.notna()
+        & posting_date.notna()
+        & entry_start.notna()
+        & posting_cutoff.notna()
+        & (
+            entry_date
+            >= entry_start
+        )
+        & (
+            posting_date
+            <= posting_cutoff
+        )
+    )
+
 
 
 def build_header_total_map(dataframe, required):
@@ -374,30 +456,343 @@ def enrich_usd(output_dataframe, fx_rates_dataframe):
 
 
 def run_gl_007(context):
-    print_header("GL_007 - General Journals Posted To The Prior Fiscal Period")
-    bsis = load_gl_bsis_data(context)
-    bsas = load_gl_bsas_data(context)
-    master = load_gl_master_data(context)
-    fx_rates = load_gl_fx_rates_data(context)
+    """
+    Execute GL07 and return complete journal entries.
+
+    The control condition identifies TransIds. Once identified, every
+    available line of those TransIds is included in the output.
+    """
+    print_header(
+        "GL_007 - General Journals "
+        "Posted To The Prior Fiscal Period"
+    )
+
+    print(
+        "GL07 rule: Entry Date from May 1 "
+        "of the applicable fiscal cycle."
+    )
+
+    print(
+        "GL07 rule: Posting Date on or "
+        "before February 28 preceding "
+        "that May."
+    )
+
+    print(
+        "GL07 fiscal-cycle boundaries "
+        "are calculated independently "
+        "for every Entry Date."
+    )
+
+    bsis = load_gl_bsis_data(
+        context
+    )
+
+    bsas = load_gl_bsas_data(
+        context
+    )
+
+    master = load_gl_master_data(
+        context
+    )
+
+    fx_rates = (
+        load_gl_fx_rates_data(
+            context
+        )
+    )
+
+    population_context = dict(
+        context
+    )
+
+    population_module = dict(
+        context["module"]
+    )
+
+    # GL07 must not lose May-through-FROM records. TO remains the
+    # maximum operational Entry Date inside prepare_source_dataframe.
+    population_module["from"] = (
+        "1900-01-01"
+    )
+
+    population_context["module"] = (
+        population_module
+    )
+
     frames = []
-    for source_name, source in (("BSIS", bsis), ("BSAS", bsas)):
-        prepared, required, optional = prepare_source_dataframe(source, context, source_name)
+
+    for (
+        source_name,
+        source,
+    ) in (
+        (
+            "BSIS",
+            bsis,
+        ),
+        (
+            "BSAS",
+            bsas,
+        ),
+    ):
+        (
+            prepared,
+            required,
+            optional,
+        ) = prepare_source_dataframe(
+            source,
+            population_context,
+            source_name,
+        )
+
         if prepared.empty:
+            print(
+                f"{source_name} GL07 "
+                "population is empty."
+            )
             continue
-        flagged = prepared[get_prior_period_mask(prepared)].copy()
-        print(f"{source_name} prior-period rows: {len(flagged)}")
-        frames.append(build_output_lines(flagged, required, optional, master))
-    output = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=OUTPUT_COLUMNS)
-    output = enrich_usd(output, fx_rates)
-    output_file = get_gl_output_file(context)
-    print(f"Writing {len(output)} rows to {output_file} [{SHEET_NAME}]...")
-    if not Path(output_file).exists():
-        write_single_sheet_workbook_fast(output_file, SHEET_NAME, output, DATE_COLUMNS, AMOUNT_COLUMNS, INTEGER_COLUMNS)
+
+        trigger_mask = (
+            get_prior_period_mask(
+                prepared
+            )
+        )
+
+        trigger_lines = (
+            prepared.loc[
+                trigger_mask
+            ].copy()
+        )
+
+        print(
+            f"{source_name} GL07 "
+            "trigger lines found: "
+            f"{len(trigger_lines)}"
+        )
+
+        if trigger_lines.empty:
+            continue
+
+        matched_trans_ids = (
+            trigger_lines[
+                "_TRANS_ID"
+            ]
+            .dropna()
+            .drop_duplicates()
+        )
+
+        print(
+            f"{source_name} GL07 "
+            "journal entries found: "
+            f"{len(matched_trans_ids)}"
+        )
+
+        complete_journals = (
+            prepared.loc[
+                prepared[
+                    "_TRANS_ID"
+                ].isin(
+                    matched_trans_ids
+                )
+            ].copy()
+        )
+
+        print(
+            f"{source_name} GL07 "
+            "complete journal lines kept: "
+            f"{len(complete_journals)}"
+        )
+
+        output_lines = (
+            build_output_lines(
+                complete_journals,
+                required,
+                optional,
+                master,
+            )
+        )
+
+        (
+            output_entry_date,
+            output_entry_start,
+            output_posting_cutoff,
+        ) = get_gl07_date_boundaries(
+            complete_journals
+        )
+
+        output_trigger_mask = (
+            get_prior_period_mask(
+                complete_journals
+            )
+        )
+
+        output_lines[
+            "Match Reason"
+        ] = (
+            "Complete journal - "
+            "matched on another line"
+        )
+
+        trigger_reason = (
+            "Entry Date from "
+            + output_entry_start
+            .dt.strftime("%Y-%m-%d")
+            .fillna("")
+            + "; Posting Date on or before "
+            + output_posting_cutoff
+            .dt.strftime("%Y-%m-%d")
+            .fillna("")
+        )
+
+        output_lines.loc[
+            output_trigger_mask,
+            "Match Reason",
+        ] = trigger_reason.loc[
+            output_trigger_mask
+        ]
+
+        output_lines[
+            "Prior Period Reason"
+        ] = (
+            "Entry Date from May 1; "
+            "Posting Date on or before "
+            "preceding February 28"
+        )
+
+        frames.append(
+            output_lines
+        )
+
+    final_columns = (
+        OUTPUT_COLUMNS
+        + ["Match Reason"]
+    )
+
+    if frames:
+        output = pd.concat(
+            frames,
+            ignore_index=True,
+            sort=False,
+        )
     else:
-        workbook = open_or_create_gl_output_workbook(output_file)
-        worksheet = recreate_gl_sheet(workbook, SHEET_NAME)
-        write_dataframe_to_sheet(worksheet, output)
-        apply_standard_gl_formatting(worksheet, output, DATE_COLUMNS, AMOUNT_COLUMNS, INTEGER_COLUMNS)
-        save_gl_output_workbook(workbook, output_file)
-    print("GL_007 completed successfully.")
+        output = pd.DataFrame(
+            columns=final_columns
+        )
+
+    output = enrich_usd(
+        output,
+        fx_rates,
+    )
+
+    if not output.empty:
+        output = (
+            output.sort_values(
+                by=[
+                    "Posting Date",
+                    "CoCo",
+                    "TransId",
+                    "Journal Number",
+                    "Line",
+                ],
+                kind="stable",
+            )
+            .reset_index(
+                drop=True
+            )
+        )
+
+    output = output[
+        final_columns
+    ].copy()
+
+    output_file = get_gl_output_file(
+        context
+    )
+
+    print(
+        f"Writing {len(output)} rows "
+        f"to {output_file} "
+        f"[{SHEET_NAME}]..."
+    )
+
+    if not Path(
+        output_file
+    ).exists():
+        fast_written = (
+            write_single_sheet_workbook_fast(
+                output_file,
+                SHEET_NAME,
+                output,
+                DATE_COLUMNS,
+                AMOUNT_COLUMNS,
+                INTEGER_COLUMNS,
+            )
+        )
+
+        if not fast_written:
+            workbook = (
+                open_or_create_gl_output_workbook(
+                    output_file
+                )
+            )
+
+            worksheet = (
+                recreate_gl_sheet(
+                    workbook,
+                    SHEET_NAME,
+                )
+            )
+
+            write_dataframe_to_sheet(
+                worksheet,
+                output,
+            )
+
+            apply_standard_gl_formatting(
+                worksheet,
+                output,
+                DATE_COLUMNS,
+                AMOUNT_COLUMNS,
+                INTEGER_COLUMNS,
+            )
+
+            save_gl_output_workbook(
+                workbook,
+                output_file,
+            )
+    else:
+        workbook = (
+            open_or_create_gl_output_workbook(
+                output_file
+            )
+        )
+
+        worksheet = recreate_gl_sheet(
+            workbook,
+            SHEET_NAME,
+        )
+
+        write_dataframe_to_sheet(
+            worksheet,
+            output,
+        )
+
+        apply_standard_gl_formatting(
+            worksheet,
+            output,
+            DATE_COLUMNS,
+            AMOUNT_COLUMNS,
+            INTEGER_COLUMNS,
+        )
+
+        save_gl_output_workbook(
+            workbook,
+            output_file,
+        )
+
+    print(
+        "GL_007 completed successfully."
+    )
+
     return output
+

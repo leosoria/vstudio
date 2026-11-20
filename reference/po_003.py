@@ -3,7 +3,7 @@
 The control is independent from every other PO control. It reads the original
 PO Lines, CDHDR and CDPOS exports, identifies the highest effective ECC release
 event for each purchase order (the ECC equivalent of the highest approval step
-used by the LHA implementation), and compares technical creator/approver IDs.
+used by implementation), and compares technical creator/approver IDs.
 
 An effective release is a change to EKKO-FRGZU where the new release-status
 value retains every release mark present in the old value and adds at least one
@@ -195,7 +195,7 @@ SUMMARY_COLUMNS = [
     "Distinct Matching Users",
 ]
 
-LHA_REPORT_COLUMNS = [
+REPORT_COLUMNS = [
     "CoCo",
     "Company",
     "PO Number",
@@ -905,7 +905,7 @@ def _prepare_po_population(po_lines):
     return prepared, po_headers, metrics
 
 
-def _select_lha_approval_event(eligible, po_headers):
+def _select_approval_event(eligible, po_headers):
     """Select the highest effective release step for each in-population PO."""
     po_number_company = (
         po_headers[
@@ -1245,7 +1245,7 @@ def _build_summary(
 
 
 def _build_output(summary_row, exceptions):
-    """Return PO03 exceptions using exactly the established LHA columns."""
+    """Return PO03 exceptions using exactly the established columns."""
     del summary_row
 
     output = pd.DataFrame(
@@ -1290,7 +1290,7 @@ def _build_output(summary_row, exceptions):
     output["PO DocEntry"] = ""
     output["PO Line"] = source("PO Line")
     output["Vendor Code"] = source("Vendor Code")
-    output["Vendor Name"] = ""
+    output["Vendor Name"] = source("Vendor Name")
     output["PO Doc Date"] = source("PO Doc Date")
     output["PO Doc Currency"] = source(
         "PO Doc Currency"
@@ -1369,7 +1369,7 @@ def _build_output(summary_row, exceptions):
     return (
         output
         .reindex(
-            columns=LHA_REPORT_COLUMNS
+            columns=REPORT_COLUMNS
         )
         .reset_index(
             drop=True
@@ -1416,7 +1416,7 @@ def run_po_003(context):
     (
         selected,
         outside_events,
-    ) = _select_lha_approval_event(
+    ) = _select_approval_event(
         eligible,
         po_headers,
     )

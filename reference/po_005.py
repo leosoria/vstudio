@@ -9,13 +9,27 @@ from pathlib import Path
 import pandas as pd
 
 from modules.PO.po_003 import (
-    CDHDR_ALIASES, CDHDR_INPUT_PREFIX, CDPOS_ALIASES, CDPOS_INPUT_PREFIX,
-    _load_change_input, _select_lha_approval_event, build_release_events,
+    CDHDR_ALIASES,
+    CDHDR_INPUT_PREFIX,
+    CDPOS_ALIASES,
+    CDPOS_INPUT_PREFIX,
+    _load_change_input,
+    _select_approval_event,
+    build_release_events,
 )
 from core.po_common import (
-    ALLOWED_INPUT_EXTENSIONS, get_period_suffix, inspect_input_workbook,
-    load_po_lines, normalize_company, normalize_identifier, normalize_lookup,
-    normalize_text, resolve_sheet_name, write_control_sheet,
+    ALLOWED_INPUT_EXTENSIONS,
+    get_period_suffix,
+    inspect_input_workbook,
+    load_po_lines,
+    normalize_company,
+    normalize_identifier,
+    normalize_lookup,
+    normalize_text,
+    resolve_sheet_name,
+    write_control_sheet,
+    PR_GR_INPUT_PREFIX,
+    find_period_input_file,
 )
 
 CONTROL_ID = "PO_005"
@@ -489,7 +503,7 @@ def run_po_005(context):
         )
     )
 
-    approvals, _ = _select_lha_approval_event(
+    approvals, _ = _select_approval_event(
         eligible,
         po_headers,
     )

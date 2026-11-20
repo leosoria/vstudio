@@ -79,7 +79,7 @@ def _measure_key_duplicates(dataframe):
     Mide claves repetidas sin excluirlas ni detener PO11.
 
     PO11 conserva todas las filas de la bajada para mantener la misma
-    población y granularidad efectiva que LHA.
+    población
     """
     key = ["Company", "PO Number", "PO Line"]
     duplicated = dataframe.duplicated(key, keep=False)
@@ -185,7 +185,7 @@ def _add_document_date_fx(dataframe, fx_dataframe):
 
 
 def _build_output(exceptions):
-    """Entrega exactamente las columnas LHA, en el mismo orden."""
+    """Columnas en orden."""
     details = exceptions.copy()
 
     details["CoCo"] = details["Company"]

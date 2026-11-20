@@ -184,7 +184,7 @@ def ensure_ar06_specific_input_data(input_data, context):
         if fx_rate_monthly_file is None:
             fx_rate_monthly_file = find_first_input_file(
                 context["input_folder"],
-                ["FX Rates", period_suffix],
+                ["FxRates", period_suffix],
             )
 
         if fx_rate_monthly_file is None:

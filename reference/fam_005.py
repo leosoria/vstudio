@@ -23,6 +23,16 @@ This is an audit recalculation, not a reproduction of every SAP key.
 Inputs, output layout, company filter and parameters are unchanged.
 PARAM1 blank = area 01; PARAM2 blank = LC tolerance 0.01.
 Each control updates only its own output through its existing run function.
+
+Additional auditor adjustments:
+- Exclude andamento balance accounts 1203010011 and 1203010022 before evaluation.
+- PARAM3 blank uses those defaults; a comma-separated list replaces them.
+- Report Useful life (years) = ANLB-NDJAR, the whole-year component.
+- Report Useful life (additional months) = ANLB-NDPER.
+- Example: 6 years and 1 additional month, not 6.0833 displayed years.
+- Calculations still use NDJAR * 12 + NDPER, with no life rounding.
+- ANLB remains the useful-life source; ANKB is not used by FAM05.
+- Other data-review cases remain visible and are not silently excluded.
 """
 
 from pathlib import Path
@@ -491,7 +501,8 @@ def compact_fam05_detail(detail, cutoff):
         detail["Useful life periods"], errors="coerce"
     )
 
-    result["Useful life (years)"] = years + periods / 12
+    result["Useful life (years)"] = years
+    result["Useful life (additional months)"] = periods
     result["Estimated depreciation end"] = (
         detail["Estimated depreciation end"]
     )
@@ -520,8 +531,8 @@ def format_compact_fam05_detail(sheet, frame):
             number_format = "dd/mm/yyyy"
         elif name == "Months":
             number_format = "0"
-        elif name == "Useful life (years)":
-            number_format = "0.00"
+        elif name in {"Useful life (years)", "Useful life (additional months)"}:
+            number_format = "0"
         else:
             continue
 
@@ -534,6 +545,8 @@ def format_compact_fam05_detail(sheet, frame):
 def run_fam_005(context):
     cutoff, area, tolerance = settings(context)
     ar, lookup, ambiguous = read_sources(context, cutoff, area)
+    total_loaded_assets = len(ar)
+    ar, excluded_andamento = filter_fam05_andamento(context, ar)
     fx_lookup = build_fx_rate_lookup(load_fx_rates_data(context))
 
     records = []
@@ -706,5 +719,58 @@ def run_fam_005(context):
         f"FAM_005: {len(ar)} analyzed; "
         f"{len(detail)} detail rows; classifications: {counts}"
     )
+    print(
+        f"FAM_005 population: {total_loaded_assets} loaded; "
+        f"{excluded_andamento} andamento excluded; {len(ar)} analyzed."
+    )
+    print(f"FAM_005 data review remaining: {counts.get('DATA_REVIEW', 0)}")
     print(f"FAM_005 output: {output}")
     print("FAM_005 replaced only FAM05 and FAM05_Detail.")
+
+
+# FAM05_ANDAMENTO_AND_LIFE_LAYOUT_V1
+DEFAULT_FAM05_EXCLUDED_ACCOUNTS = (
+    "1203010011",
+    "1203010022",
+)
+
+def filter_fam05_andamento(context, dataframe):
+    """Exclude confirmed andamento accounts before asset evaluation."""
+    raw = text(
+        context.get("control", {}).get("param3", "")
+    )
+
+    if raw:
+        accounts = {
+            identifier(value.strip())
+            for value in re.split(r"[,;]", raw)
+            if value.strip()
+        }
+        if (
+            not accounts
+            or any(not value.isdigit() for value in accounts)
+        ):
+            raise ValueError(
+                "FAM05 PARAM3 must contain "
+                "comma-separated balance accounts."
+            )
+    else:
+        accounts = set(DEFAULT_FAM05_EXCLUDED_ACCOUNTS)
+
+    mask = (
+        dataframe["account"]
+        .map(identifier)
+        .isin(accounts)
+    )
+
+    print(
+        "FAM_005 excluded balance accounts: "
+        + ", ".join(sorted(accounts))
+    )
+    print(
+        f"FAM_005 andamento rows excluded: "
+        f"{int(mask.sum())}"
+    )
+
+    return dataframe.loc[~mask].copy(), int(mask.sum())
+

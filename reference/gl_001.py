@@ -546,7 +546,7 @@ def keep_weekend_trans_id_lines(prepared_dataframe):
     ].copy()
 
 
-def build_lha_like_weekend_lines(
+def build_like_weekend_lines(
     prepared_dataframe,
     required_columns,
     optional_columns,
@@ -859,10 +859,11 @@ def add_header_totals(line_dataframe):
 
 def complete_reversal_fields_by_trans_id(line_dataframe):
     """
-    Complete reversal fields at TransId level before converting the result to header-level.
+    Complete reversal fields at TransId level for every reported journal line.
 
-    This prevents losing reversal information when the first line kept by drop_duplicates
-    has blank reversal fields but another line in the same TransId has values.
+    SAP header fields can be blank on an individual extracted line even when another
+    line of the same journal contains them. Propagating the first non-blank value keeps
+    the complete line-level output consistent.
     """
     result = line_dataframe.copy()
 
@@ -899,6 +900,67 @@ def complete_reversal_fields_by_trans_id(line_dataframe):
     return result
 
 
+def deduplicate_weekend_lines(line_dataframe):
+    """
+    Keep one copy of each accounting line.
+
+    When the same Company + Fiscal Year + Document + Line exists
+    in BSIS and BSAS, BSAS is retained because it represents the
+    later cleared state.
+    """
+    if line_dataframe.empty:
+        return line_dataframe
+
+    result = line_dataframe.copy()
+
+    result["_SOURCE_PRIORITY"] = (
+        result["Source"]
+        .str.upper()
+        .map(
+            {
+                "BSIS": 1,
+                "BSAS": 2,
+            }
+        )
+        .fillna(0)
+    )
+
+    result["_ORIGINAL_ORDER"] = range(len(result))
+
+    result = result.sort_values(
+        [
+            "Document Key",
+            "_SOURCE_PRIORITY",
+            "_ORIGINAL_ORDER",
+        ],
+        kind="stable",
+    )
+
+    duplicated = result.duplicated(
+        "Document Key",
+        keep="last",
+    )
+
+    duplicates_removed = int(duplicated.sum())
+
+    print(
+        "GL01 duplicated BSIS/BSAS accounting "
+        "lines removed: "
+        f"{duplicates_removed}"
+    )
+
+    return (
+        result.loc[~duplicated]
+        .drop(
+            columns=[
+                "_SOURCE_PRIORITY",
+                "_ORIGINAL_ORDER",
+            ]
+        )
+        .reset_index(drop=True)
+    )
+
+
 def create_weekend_lines_for_source(
     source_dataframe,
     master_dataframe,
@@ -926,9 +988,9 @@ def create_weekend_lines_for_source(
     if weekend_lines.empty:
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
 
-    print(f"{source_name} creating LHA-like weekend line rows...")
+    print(f"{source_name} creating weekend line rows...")
 
-    output_dataframe = build_lha_like_weekend_lines(
+    output_dataframe = build_like_weekend_lines(
         prepared_dataframe=weekend_lines,
         required_columns=required_columns,
         optional_columns=optional_columns,
@@ -936,7 +998,7 @@ def create_weekend_lines_for_source(
         context=context,
     )
 
-    print(f"{source_name} LHA-like weekend line rows created: {len(output_dataframe)}")
+    print(f"{source_name} weekend line rows created: {len(output_dataframe)}")
 
     return output_dataframe
 
@@ -985,32 +1047,51 @@ def create_gl01_weekend_journals(
         ignore_index=True,
     )
 
+    # Remove only duplicated accounting positions. Do not collapse
+    # the result to one row per TransId because GL01 must display
+    # every accounting line of each weekend journal.
+    weekend_line_dataframe = deduplicate_weekend_lines(
+        weekend_line_dataframe
+    )
+
     weekend_line_dataframe = add_usd_fields(
         line_dataframe=weekend_line_dataframe,
         fx_dataframe=fx_dataframe,
     )
 
-    weekend_line_dataframe = add_header_totals(weekend_line_dataframe)
+    weekend_line_dataframe = add_header_totals(
+        weekend_line_dataframe
+    )
 
     weekend_line_dataframe = complete_reversal_fields_by_trans_id(
         weekend_line_dataframe
     )
 
-    weekend_header_dataframe = weekend_line_dataframe.drop_duplicates(
-        subset=["TransId"],
-        keep="first",
-    ).copy()
+    # Sort numeric line values correctly: 1, 2, 3, 10 rather than
+    # the lexical order 1, 10, 2, 3.
+    weekend_line_dataframe["_LINE_SORT"] = pd.to_numeric(
+        weekend_line_dataframe["SAP Line Item"],
+        errors="coerce",
+    )
 
-    weekend_header_dataframe = weekend_header_dataframe.sort_values(
-        by=[
-            "Entry Date",
-            "CoCo",
-            "Journal Number",
-        ],
-        kind="stable",
-    ).reset_index(drop=True)
+    weekend_line_dataframe = (
+        weekend_line_dataframe
+        .sort_values(
+            by=[
+                "Entry Date",
+                "CoCo",
+                "Journal Number",
+                "_LINE_SORT",
+                "SAP Line Item",
+            ],
+            kind="stable",
+            na_position="last",
+        )
+        .drop(columns="_LINE_SORT")
+        .reset_index(drop=True)
+    )
 
-    return weekend_header_dataframe[OUTPUT_COLUMNS].copy()
+    return weekend_line_dataframe[OUTPUT_COLUMNS].copy()
 
 
 def run_gl_001(context):

@@ -2,7 +2,7 @@
 GL_010 - Potential Duplicate General Journals: Same GL Account & Description.
 
 The control compares accounting lines inside the active CONFIG posting-date range.
-It reproduces the strict LHA description rule: trimmed Line Text, falling back to
+It reproduces the strict description rule: trimmed Line Text, falling back to
 trimmed Document Text, with case, accents, punctuation, and internal whitespace
 preserved.  A result requires at least two different journals.
 
@@ -53,6 +53,7 @@ OUTPUT_COLUMNS = [
     "Report Amount",
     "Debit",
     "Credit",
+    "Amount in Local Currency",
     "Report Currency",
     "Amount in Document Currency",
     "Document Currency",
@@ -75,6 +76,10 @@ OUTPUT_COLUMNS = [
     "FX Rate",
     "FX Rate Date",
     "Source",
+    "Trigger GL Account",
+    "Trigger Description",
+    "Trigger Duplicate Keys",
+    "Match Reason",
 ]
 
 DATE_COLUMNS = {"Document Date", "Date Entered", "Posting Date", "FX Rate Date"}
@@ -82,6 +87,7 @@ AMOUNT_COLUMNS = {
     "Report Amount",
     "Debit",
     "Credit",
+    "Amount in Local Currency",
     "Amount in Document Currency",
     "Amount in Reporting Currency",
     "FX Rate",
@@ -371,7 +377,7 @@ def deduplicate_technical_lines(dataframe):
 
 
 def detect_duplicate_lines(dataframe):
-    """Apply strict LHA description selection and return qualifying line-level rows."""
+    """Apply strict description selection and return qualifying line-level rows."""
     metrics = {
         "missing_company": 0,
         "missing_account": 0,
@@ -449,33 +455,116 @@ def _safe_map(master_dataframe, builder):
 
 
 def enrich_output(dataframe, master_dataframe):
+    """
+    Add master-data and signed-amount fields to complete GL10 journal lines.
+    """
     if dataframe.empty:
-        return pd.DataFrame(columns=OUTPUT_COLUMNS)
+        return pd.DataFrame(
+            columns=OUTPUT_COLUMNS
+        )
+
     result = dataframe.copy()
-    company_map = _safe_map(master_dataframe, build_company_name_map)
-    account_map = _safe_map(master_dataframe, build_gl_account_name_map)
-    result["Company Name"] = result["Company Code"].map(company_map).fillna("")
-    result["GL Account Description"] = result["GL Account"].map(account_map).fillna("")
 
-    local_abs = result["Local Amount Raw"].abs()
-    is_debit = result["D/C"].isin(["S", "D"])
-    is_credit = result["D/C"].isin(["H", "C"])
-    result["Debit"] = local_abs.where(is_debit, pd.NA)
-    result["Credit"] = local_abs.where(is_credit, pd.NA)
-    result["_SIGNED_LOCAL"] = local_abs.where(~is_credit, -local_abs)
+    company_map = _safe_map(
+        master_dataframe,
+        build_company_name_map,
+    )
 
-    document_abs = result["Document Amount Raw"].abs()
-    result["Amount in Document Currency"] = document_abs.where(~is_credit, -document_abs)
+    account_map = _safe_map(
+        master_dataframe,
+        build_gl_account_name_map,
+    )
+
+    result["Company Name"] = (
+        result["Company Code"]
+        .map(company_map)
+        .fillna("")
+    )
+
+    result[
+        "GL Account Description"
+    ] = (
+        result["GL Account"]
+        .map(account_map)
+        .fillna("")
+    )
+
+    local_abs = pd.to_numeric(
+        result["Local Amount Raw"],
+        errors="coerce",
+    ).abs()
+
+    is_debit = result["D/C"].isin(
+        [
+            "S",
+            "D",
+        ]
+    )
+
+    is_credit = result["D/C"].isin(
+        [
+            "H",
+            "C",
+        ]
+    )
+
+    result["Debit"] = local_abs.where(
+        is_debit,
+        pd.NA,
+    )
+
+    result["Credit"] = local_abs.where(
+        is_credit,
+        pd.NA,
+    )
+
+    result["_SIGNED_LOCAL"] = (
+        local_abs.where(
+            ~is_credit,
+            -local_abs,
+        )
+    )
+
+    result[
+        "Amount in Local Currency"
+    ] = result["_SIGNED_LOCAL"]
+
+    document_abs = pd.to_numeric(
+        result["Document Amount Raw"],
+        errors="coerce",
+    ).abs()
+
+    result[
+        "Amount in Document Currency"
+    ] = document_abs.where(
+        ~is_credit,
+        -document_abs,
+    )
+
     result["Create User Name"] = ""
     result["Approver User Name"] = ""
-    result["Fiscal Period"] = result["Posting Date"].dt.strftime("%Y-%m").fillna("")
-    result["Transaction Code Description"] = ""
+
+    result["Fiscal Period"] = (
+        result["Posting Date"]
+        .dt.strftime("%Y-%m")
+        .fillna("")
+    )
+
+    result[
+        "Transaction Code Description"
+    ] = ""
+
     result["Report Currency"] = ""
-    result["Amount in Reporting Currency"] = pd.NA
+
+    result[
+        "Amount in Reporting Currency"
+    ] = pd.NA
+
     result["Report Amount"] = pd.NA
     result["FX Method"] = ""
     result["FX Rate"] = pd.NA
     result["FX Rate Date"] = pd.NaT
+
     return result
 
 
@@ -531,23 +620,58 @@ def add_optional_fx(dataframe, fx_dataframe):
 
 
 def finalize_output(dataframe):
+    """
+    Sort complete journals deterministically, including numeric line ordering.
+    """
     if dataframe.empty:
-        return pd.DataFrame(columns=OUTPUT_COLUMNS)
-    result = dataframe.sort_values(
-        [
-            "Company Code",
-            "GL Account",
-            "Effective Description",
-            "Fiscal Year",
-            "Document Number",
-            "Line Number",
-        ],
-        kind="stable",
-    ).reset_index(drop=True)
+        return pd.DataFrame(
+            columns=OUTPUT_COLUMNS
+        )
+
+    result = dataframe.copy()
+
+    result["_LINE_SORT_NUMERIC"] = (
+        pd.to_numeric(
+            result["Line Number"],
+            errors="coerce",
+        )
+    )
+
+    result["_LINE_SORT_TEXT"] = (
+        result["Line Number"]
+        .fillna("")
+        .astype(str)
+    )
+
+    result = (
+        result.sort_values(
+            [
+                "Posting Date",
+                "Company Code",
+                "Fiscal Year",
+                "Document Number",
+                "_LINE_SORT_NUMERIC",
+                "_LINE_SORT_TEXT",
+            ],
+            kind="stable",
+            na_position="last",
+        )
+        .drop(
+            columns=[
+                "_LINE_SORT_NUMERIC",
+                "_LINE_SORT_TEXT",
+            ]
+        )
+        .reset_index(drop=True)
+    )
+
     for column in OUTPUT_COLUMNS:
         if column not in result.columns:
             result[column] = ""
-    return result[OUTPUT_COLUMNS].copy()
+
+    return result[
+        OUTPUT_COLUMNS
+    ].copy()
 
 
 def create_gl10_duplicate_journals(
@@ -557,43 +681,496 @@ def create_gl10_duplicate_journals(
     fx_dataframe,
     context,
 ):
+    """
+    GL10_COMPLETE_JOURNAL_V1
+
+    Detect strict Company + GL Account + Effective Description matches in
+    different journals, then include every accounting line belonging to each
+    matched Company + Fiscal Year + Document Number journal.
+    """
     stage = perf_counter()
-    bsis, bsis_metrics = prepare_source(bsis_dataframe, context, "BSIS")
-    bsas, bsas_metrics = prepare_source(bsas_dataframe, context, "BSAS")
-    print(f"GL10 filter time: {_elapsed(stage):.2f} seconds")
-    print(f"BSIS rows read: {bsis_metrics['read']}")
-    print(f"BSAS rows read: {bsas_metrics['read']}")
-    print(f"Historical/out-of-config rows excluded: {bsis_metrics['historical'] + bsas_metrics['historical']}")
-    print(f"Rows inside CONFIG period: {bsis_metrics['in_period'] + bsas_metrics['in_period']}")
+
+    bsis, bsis_metrics = prepare_source(
+        bsis_dataframe,
+        context,
+        "BSIS",
+    )
+
+    bsas, bsas_metrics = prepare_source(
+        bsas_dataframe,
+        context,
+        "BSAS",
+    )
+
+    print(
+        "GL10 filter time: "
+        f"{_elapsed(stage):.2f} seconds"
+    )
+
+    print(
+        "BSIS rows read: "
+        f"{bsis_metrics['read']}"
+    )
+
+    print(
+        "BSAS rows read: "
+        f"{bsas_metrics['read']}"
+    )
+
+    historical_excluded = (
+        bsis_metrics["historical"]
+        + bsas_metrics["historical"]
+    )
+
+    rows_in_period = (
+        bsis_metrics["in_period"]
+        + bsas_metrics["in_period"]
+    )
+
+    print(
+        "Historical/out-of-config rows excluded: "
+        f"{historical_excluded}"
+    )
+
+    print(
+        "Rows inside CONFIG period: "
+        f"{rows_in_period}"
+    )
+
+    empty_metrics = {
+        "technical_duplicates": 0,
+        "fx_missing": 0,
+        "missing_company": 0,
+        "missing_account": 0,
+        "missing_document_key": 0,
+        "line_text": 0,
+        "document_fallback": 0,
+        "blank_description": 0,
+        "duplicate_keys": 0,
+        "trigger_lines": 0,
+        "matched_journals": 0,
+        "companion_lines": 0,
+        "complete_output_lines": 0,
+    }
 
     if bsis.empty and bsas.empty:
-        return pd.DataFrame(columns=OUTPUT_COLUMNS), {"technical_duplicates": 0, "fx_missing": 0}
+        return (
+            pd.DataFrame(
+                columns=OUTPUT_COLUMNS
+            ),
+            empty_metrics,
+        )
 
     stage = perf_counter()
-    population = pd.concat([bsis, bsas], ignore_index=True)
-    population, technical_duplicates = deduplicate_technical_lines(population)
-    exceptions, detection_metrics = detect_duplicate_lines(population)
-    print(f"GL10 detection time: {_elapsed(stage):.2f} seconds")
-    print(f"Technical BSIS/BSAS duplicates removed: {technical_duplicates}")
-    print(f"Rows without Company Code: {detection_metrics['missing_company']}")
-    print(f"Rows without GL Account: {detection_metrics['missing_account']}")
-    print(f"Rows without document/line key: {detection_metrics['missing_document_key']}")
-    print(f"Rows using Line Text: {detection_metrics['line_text']}")
-    print(f"Rows using Document Text fallback: {detection_metrics['document_fallback']}")
-    print(f"Rows with both descriptions blank: {detection_metrics['blank_description']}")
-    print(f"Duplicate keys detected: {detection_metrics['duplicate_keys']}")
+
+    population = pd.concat(
+        [
+            bsis,
+            bsas,
+        ],
+        ignore_index=True,
+    )
+
+    (
+        population,
+        technical_duplicates,
+    ) = deduplicate_technical_lines(
+        population
+    )
+
+    trigger_lines, detection_metrics = (
+        detect_duplicate_lines(
+            population
+        )
+    )
+
+    print(
+        "GL10 detection time: "
+        f"{_elapsed(stage):.2f} seconds"
+    )
+
+    print(
+        "Technical BSIS/BSAS duplicates removed: "
+        f"{technical_duplicates}"
+    )
+
+    print(
+        "Rows without Company Code: "
+        f"{detection_metrics['missing_company']}"
+    )
+
+    print(
+        "Rows without GL Account: "
+        f"{detection_metrics['missing_account']}"
+    )
+
+    print(
+        "Rows without document/line key: "
+        f"{detection_metrics['missing_document_key']}"
+    )
+
+    print(
+        "Rows using Line Text: "
+        f"{detection_metrics['line_text']}"
+    )
+
+    print(
+        "Rows using Document Text fallback: "
+        f"{detection_metrics['document_fallback']}"
+    )
+
+    print(
+        "Rows with both descriptions blank: "
+        f"{detection_metrics['blank_description']}"
+    )
+
+    print(
+        "Duplicate description keys detected: "
+        f"{detection_metrics['duplicate_keys']}"
+    )
+
+    if trigger_lines.empty:
+        metrics = {
+            "technical_duplicates": (
+                technical_duplicates
+            ),
+            "fx_missing": 0,
+            **detection_metrics,
+            "trigger_lines": 0,
+            "matched_journals": 0,
+            "companion_lines": 0,
+            "complete_output_lines": 0,
+        }
+
+        return (
+            pd.DataFrame(
+                columns=OUTPUT_COLUMNS
+            ),
+            metrics,
+        )
+
+    journal_columns = [
+        "Company Code",
+        "Fiscal Year",
+        "Document Number",
+    ]
+
+    matched_journals = (
+        trigger_lines[
+            journal_columns
+        ]
+        .drop_duplicates()
+    )
+
+    complete_population = (
+        population.merge(
+            matched_journals,
+            on=journal_columns,
+            how="inner",
+            validate="many_to_one",
+        )
+    )
+
+    complete_population[
+        "Effective Description"
+    ] = complete_population[
+        "Line Text"
+    ].where(
+        complete_population[
+            "Line Text"
+        ] != "",
+        complete_population[
+            "Document Text"
+        ],
+    )
+
+    line_evidence = (
+        trigger_lines[
+            [
+                "_LINE_KEY",
+                "GL Account",
+                "Effective Description",
+                "Duplicate Journal Count",
+                "Duplicate Line Count",
+                "Duplicate Key",
+            ]
+        ]
+        .rename(
+            columns={
+                "GL Account": (
+                    "_LINE_TRIGGER_GL_ACCOUNT"
+                ),
+                "Effective Description": (
+                    "_LINE_TRIGGER_DESCRIPTION"
+                ),
+                "Duplicate Journal Count": (
+                    "_LINE_DUPLICATE_JOURNAL_COUNT"
+                ),
+                "Duplicate Line Count": (
+                    "_LINE_DUPLICATE_LINE_COUNT"
+                ),
+                "Duplicate Key": (
+                    "_LINE_DUPLICATE_KEY"
+                ),
+            }
+        )
+        .drop_duplicates(
+            subset="_LINE_KEY",
+            keep="first",
+        )
+    )
+
+    complete_population = (
+        complete_population.merge(
+            line_evidence,
+            on="_LINE_KEY",
+            how="left",
+            validate="one_to_one",
+        )
+    )
+
+    journal_trigger_summary = (
+        trigger_lines.groupby(
+            journal_columns,
+            sort=False,
+            dropna=False,
+        )
+        .agg(
+            _JOURNAL_TRIGGER_ACCOUNTS=(
+                "GL Account",
+                lambda values: ", ".join(
+                    sorted(
+                        {
+                            str(value).strip()
+                            for value in values
+                            if str(value).strip()
+                        }
+                    )
+                ),
+            ),
+            _JOURNAL_TRIGGER_DESCRIPTIONS=(
+                "Effective Description",
+                lambda values: " || ".join(
+                    sorted(
+                        {
+                            str(value).strip()
+                            for value in values
+                            if str(value).strip()
+                        }
+                    )
+                ),
+            ),
+            _JOURNAL_DUPLICATE_KEYS=(
+                "Duplicate Key",
+                lambda values: " || ".join(
+                    sorted(
+                        {
+                            str(value).strip()
+                            for value in values
+                            if str(value).strip()
+                        }
+                    )
+                ),
+            ),
+        )
+        .reset_index()
+    )
+
+    complete_population = (
+        complete_population.merge(
+            journal_trigger_summary,
+            on=journal_columns,
+            how="left",
+            validate="many_to_one",
+        )
+    )
+
+    trigger_mask = complete_population[
+        "_LINE_DUPLICATE_KEY"
+    ].notna()
+
+    complete_population[
+        "Trigger GL Account"
+    ] = complete_population[
+        "_LINE_TRIGGER_GL_ACCOUNT"
+    ].where(
+        trigger_mask,
+        complete_population[
+            "_JOURNAL_TRIGGER_ACCOUNTS"
+        ],
+    )
+
+    complete_population[
+        "Trigger Description"
+    ] = complete_population[
+        "_LINE_TRIGGER_DESCRIPTION"
+    ].where(
+        trigger_mask,
+        complete_population[
+            "_JOURNAL_TRIGGER_DESCRIPTIONS"
+        ],
+    )
+
+    complete_population[
+        "Trigger Duplicate Keys"
+    ] = complete_population[
+        "_LINE_DUPLICATE_KEY"
+    ].where(
+        trigger_mask,
+        complete_population[
+            "_JOURNAL_DUPLICATE_KEYS"
+        ],
+    )
+
+    complete_population[
+        "Duplicate Journal Count"
+    ] = complete_population[
+        "_LINE_DUPLICATE_JOURNAL_COUNT"
+    ].where(
+        trigger_mask,
+        pd.NA,
+    )
+
+    complete_population[
+        "Duplicate Line Count"
+    ] = complete_population[
+        "_LINE_DUPLICATE_LINE_COUNT"
+    ].where(
+        trigger_mask,
+        pd.NA,
+    )
+
+    complete_population[
+        "Duplicate Key"
+    ] = complete_population[
+        "_LINE_DUPLICATE_KEY"
+    ].where(
+        trigger_mask,
+        "",
+    )
+
+    complete_population[
+        "Match Reason"
+    ] = (
+        "Complete journal - matched on another line"
+    )
+
+    complete_population.loc[
+        trigger_mask,
+        "Match Reason",
+    ] = (
+        "Potential duplicate - same GL account "
+        "and same strict description across "
+        "distinct journals"
+    )
+
+    technical_evidence_columns = [
+        "_LINE_TRIGGER_GL_ACCOUNT",
+        "_LINE_TRIGGER_DESCRIPTION",
+        "_LINE_DUPLICATE_JOURNAL_COUNT",
+        "_LINE_DUPLICATE_LINE_COUNT",
+        "_LINE_DUPLICATE_KEY",
+        "_JOURNAL_TRIGGER_ACCOUNTS",
+        "_JOURNAL_TRIGGER_DESCRIPTIONS",
+        "_JOURNAL_DUPLICATE_KEYS",
+    ]
+
+    complete_population = (
+        complete_population.drop(
+            columns=[
+                column
+                for column
+                in technical_evidence_columns
+                if column
+                in complete_population.columns
+            ]
+        )
+    )
 
     stage = perf_counter()
-    output = enrich_output(exceptions, master_dataframe)
-    output, fx_missing = add_optional_fx(output, fx_dataframe)
-    output = finalize_output(output)
-    print(f"GL10 enrichment and FX time: {_elapsed(stage):.2f} seconds")
+
+    output = enrich_output(
+        complete_population,
+        master_dataframe,
+    )
+
+    output, fx_missing = add_optional_fx(
+        output,
+        fx_dataframe,
+    )
+
+    output = finalize_output(
+        output
+    )
+
+    print(
+        "GL10 enrichment and FX time: "
+        f"{_elapsed(stage):.2f} seconds"
+    )
+
+    trigger_count = int(
+        (
+            output["Match Reason"]
+            != (
+                "Complete journal - "
+                "matched on another line"
+            )
+        ).sum()
+    )
+
+    companion_count = int(
+        (
+            output["Match Reason"]
+            == (
+                "Complete journal - "
+                "matched on another line"
+            )
+        ).sum()
+    )
+
+    matched_journal_count = int(
+        output[
+            journal_columns
+        ].drop_duplicates().shape[0]
+    )
+
+    print(
+        "GL10 trigger lines: "
+        f"{trigger_count}"
+    )
+
+    print(
+        "GL10 matched distinct journals: "
+        f"{matched_journal_count}"
+    )
+
+    print(
+        "GL10 complementary complete-journal "
+        "lines: "
+        f"{companion_count}"
+    )
+
+    print(
+        "GL10 complete-journal output lines: "
+        f"{len(output)}"
+    )
 
     metrics = {
-        "technical_duplicates": technical_duplicates,
+        "technical_duplicates": (
+            technical_duplicates
+        ),
         "fx_missing": fx_missing,
         **detection_metrics,
+        "trigger_lines": trigger_count,
+        "matched_journals": (
+            matched_journal_count
+        ),
+        "companion_lines": (
+            companion_count
+        ),
+        "complete_output_lines": len(output),
     }
+
     return output, metrics
 
 
@@ -639,51 +1216,194 @@ def write_gl10_output(output_dataframe, context):
 
 
 def run_gl_010(context):
-    """Execute GL_010 and write or replace only the GL10 worksheet."""
+    """
+    Execute GL10 and report complete journals for strict description matches.
+    """
     total_start = perf_counter()
+
     print_header(
-        "Running GL_010 - Potential Duplicate General Journals: "
-        "Same General Ledger Account & Same Description"
+        "Running GL_010 - Potential Duplicate "
+        "General Journals: Same General Ledger "
+        "Account & Same Description"
     )
-    date_from, date_to = _module_dates(context)
-    print(f"CONFIG FROM: {date_from:%Y-%m-%d}")
-    print(f"CONFIG TO: {date_to:%Y-%m-%d}")
-    print("Date basis: Posting Date (BUDAT / Dt.lçto.)")
-    print("Description normalization: strict LHA (strip only; no case/accent/punctuation/internal-space changes)")
+
+    date_from, date_to = _module_dates(
+        context
+    )
+
+    print(
+        f"CONFIG FROM: "
+        f"{date_from:%Y-%m-%d}"
+    )
+
+    print(
+        f"CONFIG TO: "
+        f"{date_to:%Y-%m-%d}"
+    )
+
+    print(
+        "Date basis: Posting Date "
+        "(BUDAT / Dt.l?to.)"
+    )
+
+    print(
+        "Description normalization: strict "
+        "(strip only; no case/accent/punctuation/"
+        "internal-space changes)"
+    )
+
+    print(
+        "GL10 detection key: Company Code + "
+        "GL Account + Effective Description"
+    )
+
+    print(
+        "GL10 journal key: Company Code + "
+        "Fiscal Year + Document Number"
+    )
+
+    print(
+        "GL10 output rule: all accounting positions "
+        "of every matched journal are reported"
+    )
 
     read_start = perf_counter()
-    bsis_dataframe = load_gl_bsis_data(context)
-    bsas_dataframe = load_gl_bsas_data(context)
-    master_dataframe = load_gl_master_data(context)
-    fx_dataframe = load_gl_fx_rates_data(context)
-    print(f"GL10 input read time: {_elapsed(read_start):.2f} seconds")
-    print(f"GL master rows loaded: {len(master_dataframe)}")
-    print(f"GL FxRates rows loaded: {len(fx_dataframe)}")
 
-    if bsis_dataframe.empty and bsas_dataframe.empty:
+    bsis_dataframe = load_gl_bsis_data(
+        context
+    )
+
+    bsas_dataframe = load_gl_bsas_data(
+        context
+    )
+
+    master_dataframe = load_gl_master_data(
+        context
+    )
+
+    fx_dataframe = load_gl_fx_rates_data(
+        context
+    )
+
+    print(
+        "GL10 input read time: "
+        f"{_elapsed(read_start):.2f} seconds"
+    )
+
+    print(
+        "GL master rows loaded: "
+        f"{len(master_dataframe)}"
+    )
+
+    print(
+        "GL FxRates rows loaded: "
+        f"{len(fx_dataframe)}"
+    )
+
+    if (
+        bsis_dataframe.empty
+        and bsas_dataframe.empty
+    ):
         raise FileNotFoundError(
-            "GL10 requires at least one GL journal input file:\n"
-            "- input/LBR GL_JE_BSIS_YYYYMMDD.xlsx\n"
-            "- input/LBR GL_JE_BSAS_YYYYMMDD.xlsx"
+            "GL10 requires at least one current "
+            "BSIS or BSAS journal input file."
         )
 
-    output_dataframe, metrics = create_gl10_duplicate_journals(
+    (
+        output_dataframe,
+        metrics,
+    ) = create_gl10_duplicate_journals(
         bsis_dataframe=bsis_dataframe,
         bsas_dataframe=bsas_dataframe,
         master_dataframe=master_dataframe,
         fx_dataframe=fx_dataframe,
         context=context,
     )
-    write_gl10_output(output_dataframe, context)
 
-    journals = 0 if output_dataframe.empty else output_dataframe[
-        ["Company Code", "Fiscal Year", "Document Number"]
-    ].drop_duplicates().shape[0]
-    print(f"Distinct journals reported: {journals}")
-    print(f"Final GL10 lines: {len(output_dataframe)}")
-    print(f"Affected companies: {output_dataframe['Company Code'].nunique() if not output_dataframe.empty else 0}")
-    print(f"Affected GL accounts: {output_dataframe['GL Account'].nunique() if not output_dataframe.empty else 0}")
-    print(f"Rows without FX conversion: {metrics['fx_missing']}")
-    print(f"GL10 total time: {_elapsed(total_start):.2f} seconds")
+    write_gl10_output(
+        output_dataframe,
+        context,
+    )
+
+    if output_dataframe.empty:
+        journals = 0
+        affected_companies = 0
+        affected_accounts = 0
+    else:
+        journals = (
+            output_dataframe[
+                [
+                    "Company Code",
+                    "Fiscal Year",
+                    "Document Number",
+                ]
+            ]
+            .drop_duplicates()
+            .shape[0]
+        )
+
+        affected_companies = (
+            output_dataframe[
+                "Company Code"
+            ].nunique()
+        )
+
+        trigger_rows = output_dataframe[
+            output_dataframe[
+                "Match Reason"
+            ]
+            != (
+                "Complete journal - "
+                "matched on another line"
+            )
+        ]
+
+        affected_accounts = (
+            trigger_rows[
+                "GL Account"
+            ].nunique()
+        )
+
+    print(
+        "Distinct journals reported: "
+        f"{journals}"
+    )
+
+    print(
+        "GL10 triggering lines reported: "
+        f"{metrics['trigger_lines']}"
+    )
+
+    print(
+        "GL10 complementary lines reported: "
+        f"{metrics['companion_lines']}"
+    )
+
+    print(
+        "Final GL10 complete-journal lines: "
+        f"{len(output_dataframe)}"
+    )
+
+    print(
+        "Affected companies: "
+        f"{affected_companies}"
+    )
+
+    print(
+        "Affected triggering GL accounts: "
+        f"{affected_accounts}"
+    )
+
+    print(
+        "Rows without FX conversion: "
+        f"{metrics['fx_missing']}"
+    )
+
+    print(
+        "GL10 total time: "
+        f"{_elapsed(total_start):.2f} seconds"
+    )
+
     print()
+
     return output_dataframe

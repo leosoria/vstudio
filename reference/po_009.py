@@ -11,6 +11,8 @@ from core.po_common import (
     parse_config_companies,
     parse_config_date,
     write_control_sheet,
+    PR_LINES_INPUT_PREFIX,
+    find_period_input_file,
 )
 
 CONTROL_ID = "PO_009"
@@ -310,8 +312,8 @@ def _find_split_prs(data, window_days):
     ).reset_index(drop=True)
 
 
-def _lha_output(exceptions):
-    """Mantiene el layout LHA sin fabricar campos ausentes en ECC."""
+def _output(exceptions):
+    """Mantiene el layout sin fabricar campos ausentes en ECC."""
     output = pd.DataFrame("", index=exceptions.index, columns=OUTPUT_COLUMNS)
 
     for target, source in SOURCE_MAP.items():
@@ -346,7 +348,7 @@ def run_po_009(context):
 
     start = perf_counter()
     exceptions = _find_split_prs(pr_lines, window_days)
-    output = _lha_output(exceptions)
+    output = _output(exceptions)
     analytic_seconds = perf_counter() - start
 
     # PO09 no contiene importes ni requiere conversión monetaria.

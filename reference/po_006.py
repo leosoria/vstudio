@@ -70,7 +70,6 @@ def _threshold(context):
 
 
 def _build_output(exceptions):
-    """Entrega PO06 con el mismo orden de columnas que LHA."""
     output = exceptions.copy()
 
     # En ECC, CoCd es el código de compañía.
@@ -100,7 +99,7 @@ def _build_output(exceptions):
             {True: "Y", False: "N"}
         )
 
-    # Crea vacías las columnas LHA que la bajada LBR no contiene.
+    # Crea vacías las columnas que la bajada LBR no contiene.
     for column in OUTPUT_COLUMNS:
         if column not in output.columns:
             output[column] = ""
@@ -117,7 +116,7 @@ def run_po_006(context):
     po["PO Unit Price"] = pd.to_numeric(po["PO Unit Price"], errors="coerce")
     po["PO Price Unit"] = pd.to_numeric(po["PO Price Unit"], errors="coerce")
 
-    # SAP NETPR está expresado por PEINH unidades.
+    # SAP NETPR esta expresado por PEINH unidades.
     po["Comparable Unit Price"] = (
         po["PO Unit Price"] / po["PO Price Unit"]
     ).round(6)

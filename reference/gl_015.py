@@ -393,7 +393,7 @@ def _validate(population, output):
     if not (pd.isna(before) and pd.isna(after)) and abs(float(before) - float(after)) > 0.01:
         raise AssertionError("GL15 reporting amount did not reconcile after aggregation.")
     if list(output.columns) != OUTPUT_COLUMNS:
-        raise AssertionError("GL15 output columns do not match the LHA layout.")
+        raise AssertionError("GL15 output columns do not match the layout.")
 
 
 def _format_sheet(worksheet, dataframe):

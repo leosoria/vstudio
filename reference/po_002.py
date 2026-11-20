@@ -33,7 +33,7 @@ GROUP_FIELDS = [
     "PO Quantity",
 ]
 
-LHA_OUTPUT_COLUMNS = [
+OUTPUT_COLUMNS = [
     "CoCo",
     "Company",
     "PO Number",
@@ -259,8 +259,8 @@ def build_summary_row(input_metrics, logic_metrics, exceptions, distinct_pos):
     }
 
 
-def build_lha_output(exceptions):
-    """Return exception detail with the exact LHA PO column contract."""
+def build_output(exceptions):
+    """Return exception detail with the exact PO column contract."""
     details = exceptions.copy()
 
     if "CoCo" not in details.columns:
@@ -281,11 +281,11 @@ def build_lha_output(exceptions):
         ).map(normalize_text)
         details["From PR"] = pr_number.ne("").map({True: "Y", False: "N"})
 
-    for column in LHA_OUTPUT_COLUMNS:
+    for column in OUTPUT_COLUMNS:
         if column not in details.columns:
             details[column] = ""
 
-    return details.loc[:, LHA_OUTPUT_COLUMNS]
+    return details.loc[:, OUTPUT_COLUMNS]
 
 
 def print_po02_metrics(summary_row, input_metrics):
@@ -333,7 +333,7 @@ def run_po_002(context):
         int(po_lines["PO Number"].nunique()),
     )
 
-    output = build_lha_output(exceptions)
+    output = build_output(exceptions)
     output_file = write_control_sheet(
         context=context,
         sheet_name=SHEET_NAME,

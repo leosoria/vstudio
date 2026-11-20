@@ -11,6 +11,8 @@ Logic replicated from VBA AR3:
 - Add AR3 diagnostic based on net balance.
 """
 
+import pandas as pd
+
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -140,7 +142,7 @@ def build_ar03_rows(input_data, context):
 
         due_date = to_datetime_value(row["Dt.base prazo pgto"])
 
-        if due_date is not None:
+        if due_date is not None and not pd.isna(due_date):
             days_past_due = (cutoff_date.date() - due_date.date()).days
         else:
             days_past_due = ""
@@ -174,10 +176,14 @@ def build_ar03_rows(input_data, context):
             elif days_past_due > int(current_max_days):
                 ar03_row["Max DaysPastDue"] = days_past_due
 
-        if due_date is not None:
+        if due_date is not None and not pd.isna(due_date):
             current_oldest_due_date = ar03_row["Oldest Due Date"]
 
-            if current_oldest_due_date is None or current_oldest_due_date == "":
+            if (
+                current_oldest_due_date is None
+                or current_oldest_due_date == ""
+                or pd.isna(current_oldest_due_date)
+            ):
                 ar03_row["Oldest Due Date"] = due_date
             elif due_date < current_oldest_due_date:
                 ar03_row["Oldest Due Date"] = due_date
@@ -219,7 +225,7 @@ def get_cutoff_date(input_data, context):
     for key in possible_input_data_keys:
         if key in input_data:
             cutoff_date = to_datetime_value(input_data[key])
-            if cutoff_date is not None:
+            if cutoff_date is not None and not pd.isna(cutoff_date):
                 return cutoff_date
 
     module_config = context.get("module", {})
@@ -236,7 +242,7 @@ def get_cutoff_date(input_data, context):
     for key in possible_module_keys:
         if key in module_config:
             cutoff_date = to_datetime_value(module_config[key])
-            if cutoff_date is not None:
+            if cutoff_date is not None and not pd.isna(cutoff_date):
                 return cutoff_date
 
     raise ValueError(
@@ -273,7 +279,12 @@ def write_rows(worksheet, ar03_rows):
         for column_index, header in enumerate(AR03_HEADERS, start=1):
             value = row_data.get(header, "")
 
-            if header == "Oldest Due Date" and value is not None and value != "":
+            if (
+                header == "Oldest Due Date"
+                and value is not None
+                and value != ""
+                and not pd.isna(value)
+            ):
                 value = value.date()
 
             worksheet.cell(

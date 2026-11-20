@@ -300,72 +300,247 @@ def _convert_to_reporting_currency(dataframe, normalized_fx):
     return dataframe
 
 
-def _build_summary(dataframe, month_values, period_from, period_to):
-    dataframe["Journal ID"] = _build_journal_id(dataframe)
-    dataframe["Line ID"] = _build_line_id(dataframe)
-    dataframe["Posting Month"] = dataframe["Posting Date"].dt.to_period("M").astype(str)
+def _build_summary(
+    dataframe,
+    month_values,
+    period_from,
+    period_to,
+):
+    """
+    Build the GL13 monthly summary using observed groups only.
 
-    monthly = dataframe.groupby(
-        ["Company Code", "GL Account", "Report Currency", "Posting Month"],
-        dropna=False,
-        as_index=False,
-    ).agg(
-        **{
-            "Amount in Reporting Currency": (
-                "Amount in Reporting Currency",
-                lambda values: values.sum(min_count=1),
-            ),
-        }
+    This intentionally avoids pivot_table(dropna=False), which can create
+    Cartesian Company Code + GL Account + Report Currency combinations that
+    never existed in the source population.
+
+    Every output row must reconcile to one source totals row and must contain
+    valid Journal Count and Line Count values.
+    """
+
+    dataframe = dataframe.copy()
+
+    dataframe["Journal ID"] = (
+        _build_journal_id(
+            dataframe
+        )
     )
 
-    pivot = monthly.pivot_table(
-        index=["Company Code", "GL Account", "Report Currency"],
-        columns="Posting Month",
-        values="Amount in Reporting Currency",
-        aggfunc="sum",
-        fill_value=0,
-        dropna=False,
+    dataframe["Line ID"] = (
+        _build_line_id(
+            dataframe
+        )
+    )
+
+    dataframe["Posting Month"] = (
+        dataframe["Posting Date"]
+        .dt.to_period("M")
+        .astype(str)
+    )
+
+    dataframe["Report Currency"] = (
+        dataframe["Report Currency"]
+        .fillna("")
+        .astype(str)
+    )
+
+    group_key = [
+        "Company Code",
+        "GL Account",
+        "Report Currency",
+    ]
+
+    monthly = (
+        dataframe
+        .groupby(
+            group_key
+            + ["Posting Month"],
+            dropna=False,
+            observed=True,
+            as_index=False,
+        )
+        .agg(
+            **{
+                "Amount in Reporting Currency": (
+                    "Amount in Reporting Currency",
+                    lambda values: values.sum(
+                        min_count=1
+                    ),
+                ),
+            }
+        )
+    )
+
+    pivot = (
+        monthly
+        .set_index(
+            group_key
+            + ["Posting Month"]
+        )[
+            "Amount in Reporting Currency"
+        ]
+        .unstack("Posting Month")
     )
 
     for month_value in month_values:
         if month_value not in pivot.columns:
             pivot[month_value] = 0.0
 
-    pivot = pivot[month_values].reset_index()
-    month_column_map = {
-        month_value: f"Report Amount Month {month_index} ({month_value})"
-        for month_index, month_value in enumerate(month_values, start=1)
-    }
-    pivot = pivot.rename(columns=month_column_map)
-    monthly_output_columns = [month_column_map[month_value] for month_value in month_values]
+    pivot = (
+        pivot[month_values]
+        .fillna(0.0)
+        .reset_index()
+    )
 
-    totals = dataframe.groupby(
-        ["Company Code", "GL Account", "Report Currency"],
-        dropna=False,
-        as_index=False,
-    ).agg(
-        **{
-            "Total Amount in Local Currency": ("Amount in Local Currency Signed", "sum"),
-            "Total Amount in Document Currency": ("Amount in Document Currency Signed", "sum"),
-            "Journal Count": ("Journal ID", "nunique"),
-            "Line Count": ("Line ID", "nunique"),
-            "First Posting Date": ("Posting Date", "min"),
-            "Last Posting Date": ("Posting Date", "max"),
-            "Source": ("Source", lambda values: "+".join(sorted(set(values.dropna().astype(str))))),
-        }
+    month_column_map = {
+        month_value: (
+            "Report Amount Month "
+            f"{month_index} "
+            f"({month_value})"
+        )
+        for (
+            month_index,
+            month_value,
+        ) in enumerate(
+            month_values,
+            start=1,
+        )
+    }
+
+    pivot = pivot.rename(
+        columns=month_column_map
+    )
+
+    monthly_output_columns = [
+        month_column_map[month_value]
+        for month_value in month_values
+    ]
+
+    totals = (
+        dataframe
+        .groupby(
+            group_key,
+            dropna=False,
+            observed=True,
+            as_index=False,
+        )
+        .agg(
+            **{
+                "Total Amount in Local Currency": (
+                    "Amount in Local Currency Signed",
+                    "sum",
+                ),
+                "Total Amount in Document Currency": (
+                    "Amount in Document Currency Signed",
+                    "sum",
+                ),
+                "Journal Count": (
+                    "Journal ID",
+                    "nunique",
+                ),
+                "Line Count": (
+                    "Line ID",
+                    "nunique",
+                ),
+                "First Posting Date": (
+                    "Posting Date",
+                    "min",
+                ),
+                "Last Posting Date": (
+                    "Posting Date",
+                    "max",
+                ),
+                "Source": (
+                    "Source",
+                    lambda values: "+".join(
+                        sorted(
+                            set(
+                                values
+                                .dropna()
+                                .astype(str)
+                            )
+                        )
+                    ),
+                ),
+            }
+        )
     )
 
     summary = pivot.merge(
         totals,
-        on=["Company Code", "GL Account", "Report Currency"],
+        on=group_key,
         how="left",
+        validate="one_to_one",
     )
-    summary["Total Amount in Reporting Currency"] = summary[monthly_output_columns].sum(axis=1)
+
+    missing_totals = (
+        summary[
+            [
+                "Journal Count",
+                "Line Count",
+            ]
+        ]
+        .isna()
+        .any(axis=1)
+    )
+
+    if missing_totals.any():
+        raise AssertionError(
+            "GL13 generated "
+            f"{int(missing_totals.sum())} "
+            "monthly pivot rows without "
+            "matching source totals."
+        )
+
+    invalid_counts = (
+        (
+            pd.to_numeric(
+                summary["Journal Count"],
+                errors="coerce",
+            )
+            <= 0
+        )
+        | (
+            pd.to_numeric(
+                summary["Line Count"],
+                errors="coerce",
+            )
+            <= 0
+        )
+    )
+
+    if invalid_counts.any():
+        raise AssertionError(
+            "GL13 generated "
+            f"{int(invalid_counts.sum())} "
+            "rows with non-positive "
+            "Journal Count or Line Count."
+        )
+
+    summary[
+        "Total Amount in Reporting Currency"
+    ] = (
+        summary[
+            monthly_output_columns
+        ]
+        .sum(
+            axis=1,
+            min_count=1,
+        )
+    )
+
     summary["Period From"] = period_from
     summary["Period To"] = period_to
 
-    return summary, monthly_output_columns
+    print(
+        "GL13 observed Company/Account/"
+        "Report Currency groups: "
+        f"{len(summary)}"
+    )
 
+    return (
+        summary,
+        monthly_output_columns,
+    )
 
 def _enrich_summary(summary, master_dataframe):
     company_name_map = build_company_name_map(master_dataframe)

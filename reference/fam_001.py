@@ -140,60 +140,61 @@ OPTIONAL_COLUMNS = {
 }
 
 
+# FAM01_FX_AND_KEY_COLUMNS_V1
 OUTPUT_COLUMNS = [
-    "CoCo",
-    "Company",
-    "Rate USD (To)",
-    "Fecha rate USD",
-    "Cuenta de balance",
-    "Nombre de cuenta",
-    "Clase AF",
-    "Núm.AF",
-    "Descripción de activo",
-    "CAP histórico",
-    "CAP histórico (moneda)",
-    "Fecha capitalización",
-    "Vida útil",
-    "Resto vida útil",
-    "Cl.amortiz.",
-    "CAP en fecha inicio (LC)",
-    "CAP en fecha inicio (USD)",
-    "CAP en fecha inicio (moneda)",
-    "Amortiz.acumul.en fecha de inicio",
-    "Amortiz.acumul.en fecha de inicio (moneda)",
-    "Revaloración acumulada fecha inicio",
-    "Revaloración acumulada fecha inicio (moneda)",
-    "VNC en fecha inicio",
-    "VNC en fecha inicio (moneda)",
-    "Capitalización",
-    "Capitalización (moneda)",
-    "CAP retirado",
-    "CAP retirado (moneda)",
-    "VNC retirado",
-    "VNC retirado (moneda)",
-    "CAP transferidos",
-    "CAP transferidos (moneda)",
-    "VNC transferido",
-    "VNC transferido (moneda)",
-    "Revaloración",
-    "Revaloración (moneda)",
-    "Valoración",
-    "Valoración (moneda)",
-    "CAP en fecha de fin (LC)",
-    "CAP en fecha de fin (USD)",
-    "CAP en fecha de fin (moneda)",
-    "VNC en fecha de fin (LC)",
-    "VNC en fecha de fin (USD)",
-    "VNC en fecha de fin (moneda)",
-    "Depreciación en fecha de fin",
-    "Depreciación en fecha de fin (moneda)",
-    "Amortización acumulada en fecha fin (LC)",
-    "Amortización acumulada en fecha fin (USD)",
-    "Amortización acumulada en fecha fin (moneda)",
-    "Subnº",
-    "División",
-    "Item de balance",
-    "Fecha inicio depreciación",
+    'CAP en fecha de fin (LC)',
+    'Amortizaci\xf3n acumulada en fecha fin (LC)',
+    'VNC en fecha de fin (LC)',
+    'CAP en fecha de fin (USD)',
+    'Amortizaci\xf3n acumulada en fecha fin (USD)',
+    'VNC en fecha de fin (USD)',
+    'CoCo',
+    'Company',
+    'Rate USD (To)',
+    'Fecha rate USD',
+    'Cuenta de balance',
+    'Nombre de cuenta',
+    'Clase AF',
+    'N\xfam.AF',
+    'Descripci\xf3n de activo',
+    'CAP hist\xf3rico',
+    'CAP hist\xf3rico (moneda)',
+    'Fecha capitalizaci\xf3n',
+    'Vida \xfatil',
+    'Resto vida \xfatil',
+    'Cl.amortiz.',
+    'CAP en fecha inicio (LC)',
+    'CAP en fecha inicio (USD)',
+    'CAP en fecha inicio (moneda)',
+    'Amortiz.acumul.en fecha de inicio',
+    'Amortiz.acumul.en fecha de inicio (moneda)',
+    'Revaloraci\xf3n acumulada fecha inicio',
+    'Revaloraci\xf3n acumulada fecha inicio (moneda)',
+    'VNC en fecha inicio',
+    'VNC en fecha inicio (moneda)',
+    'Capitalizaci\xf3n',
+    'Capitalizaci\xf3n (moneda)',
+    'CAP retirado',
+    'CAP retirado (moneda)',
+    'VNC retirado',
+    'VNC retirado (moneda)',
+    'CAP transferidos',
+    'CAP transferidos (moneda)',
+    'VNC transferido',
+    'VNC transferido (moneda)',
+    'Revaloraci\xf3n',
+    'Revaloraci\xf3n (moneda)',
+    'Valoraci\xf3n',
+    'Valoraci\xf3n (moneda)',
+    'CAP en fecha de fin (moneda)',
+    'VNC en fecha de fin (moneda)',
+    'Depreciaci\xf3n en fecha de fin',
+    'Depreciaci\xf3n en fecha de fin (moneda)',
+    'Amortizaci\xf3n acumulada en fecha fin (moneda)',
+    'Subn\xba',
+    'Divisi\xf3n',
+    'Item de balance',
+    'Fecha inicio depreciaci\xf3n',
 ]
 
 
@@ -942,10 +943,10 @@ def get_fx_rate(currency, fx_lookup):
     Return FX rate data for a currency.
 
     Rate meaning:
-        local currency -> USD
+        local currency per USD
 
     Formula:
-        USD = LC * FxRate
+        USD = LC / FxRate
     """
     currency = normalize_currency(currency)
 
@@ -963,10 +964,10 @@ def convert_lc_to_usd(value, currency, fx_lookup):
     Convert local currency value to USD.
 
     Formula:
-        USD = LC * FxRate
+        USD = LC / FxRate
 
     FxRate follows the same convention used by CD:
-        Currency -> USD
+        local currency per USD
     """
     amount = value
 
@@ -989,7 +990,7 @@ def convert_lc_to_usd(value, currency, fx_lookup):
     if float(rate) == 0:
         return pd.NA
 
-    return float(amount) * float(rate)
+    return float(amount) / float(rate)
 
 
 def convert_series_lc_to_usd(local_currency_series, currency_series, fx_lookup):

@@ -2,7 +2,7 @@
 
 For LBR, the functional journal-type dimension is ``Transaction Code``
 (``BKPF-TCODE``). It is intentionally kept distinct from Document Type
-(``BKPF-BLART``): the LHA output matrix requests Transaction Code and the LBR
+(``BKPF-BLART``): the output matrix requests Transaction Code and the LBR
 GL controls expose both fields separately.
 
 The control reads only the required BSIS/BSAS columns, filters each source
@@ -21,6 +21,11 @@ import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+from core.gl_common import (
+    load_gl_bsas_data,
+    load_gl_bsis_data,
+)
 
 
 SHEET_NAME = "GL14"
@@ -2237,17 +2242,20 @@ def create_gl14_summary(
 
 
 def _output_file(context):
-    return (
-        Path(
-            context["output_folder"]
-        )
-        / (
-            "LBR_Results_GL_"
-            f"{_period_suffix(context)}"
-            ".xlsx"
-        )
-    )
+    """
+    Return the independent GL14 output workbook.
 
+    GL14 intentionally keeps its output-file resolution local so the control
+    remains independent from core.gl_common.
+    """
+
+    output_folder = Path(context["output_folder"])
+    period_suffix = _period_suffix(context)
+
+    return (
+        output_folder
+        / f"LBR_Results_GL14_{period_suffix}.xlsx"
+    )
 
 def _write(
     context,
@@ -2548,48 +2556,47 @@ def _write(
 
 def run_gl_014(context):
     started = perf_counter()
-    detection_started = (
+    loading_started = (
         perf_counter()
     )
 
-    bsis_path = _find_file(
-        context,
-        BSIS_KEYWORDS,
+    print(
+        "GL14 input model: configured-period "
+        "numbered BSIS/BSAS parts"
     )
 
-    bsas_path = _find_file(
-        context,
-        BSAS_KEYWORDS,
+    bsis_dataframe = load_gl_bsis_data(
+        context
+    )
+
+    bsas_dataframe = load_gl_bsas_data(
+        context
     )
 
     print(
-        "GL14 timing - input "
-        "detection: "
-        f"{perf_counter() - detection_started:.2f} "
+        "GL14 timing - load numbered "
+        "BSIS/BSAS parts: "
+        f"{perf_counter() - loading_started:.2f} "
         "seconds"
     )
 
     if (
-        bsis_path is None
-        and bsas_path is None
+        bsis_dataframe.empty
+        and bsas_dataframe.empty
     ):
         raise FileNotFoundError(
             "GL14 requires at least one "
             "BSIS or BSAS input file."
         )
 
-    bsis_dataframe = _load_source(
-        context,
-        "BSIS",
-        BSIS_KEYWORDS,
-        bsis_path,
+    print(
+        f"GL14 BSIS rows loaded: "
+        f"{len(bsis_dataframe)}"
     )
 
-    bsas_dataframe = _load_source(
-        context,
-        "BSAS",
-        BSAS_KEYWORDS,
-        bsas_path,
+    print(
+        f"GL14 BSAS rows loaded: "
+        f"{len(bsas_dataframe)}"
     )
 
     optional_started = (
