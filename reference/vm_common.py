@@ -1258,7 +1258,7 @@ def normalize_line_number(value: Any) -> str:
     return text.upper()
 
 
-def normalize_date_text(value: Any) -> str:
+def _vm_normalize_date_text_uncached(value: Any) -> str:
     """
     Return ISO date text when the value can be parsed.
 
@@ -1336,6 +1336,22 @@ def normalize_date_text(value: Any) -> str:
     ).strftime(
         "%Y-%m-%d"
     )
+
+
+# VM_COMMON_PERFORMANCE_V1
+from functools import lru_cache as _vm_perf_lru_cache
+
+@_vm_perf_lru_cache(maxsize=16384)
+def _vm_cached_date_text(value):
+    return _vm_normalize_date_text_uncached(value)
+
+
+def normalize_date_text(value):
+    """Reuse exact repeated string conversions; retain other type handling."""
+    if isinstance(value, str):
+        return _vm_cached_date_text(value)
+    return _vm_normalize_date_text_uncached(value)
+
 
 
 def parse_config_date(
@@ -1933,35 +1949,46 @@ def _nonblank_values(
 
 
 def _validate_consistency(
-    dataframe: pd.DataFrame,
+    dataframe,
     *,
-    key_columns: Sequence[str],
-    value_columns: Sequence[str],
-    source_name: str,
-) -> None:
-    """Reject contradictory values for the same logical key."""
+    key_columns,
+    value_columns,
+    source_name,
+):
+    """Reject contradictory values using positional column arrays."""
     conflicts = []
+    columns = {
+        column: dataframe[column].to_numpy(copy=False)
+        for column in value_columns
+    }
 
-    for group_key, group in dataframe.groupby(
+    grouped = dataframe.groupby(
         list(key_columns),
         sort=True,
         dropna=False,
-    ):
+    )
+
+    for raw_key, positions in grouped.indices.items():
+        group_key = (
+            (raw_key,) if len(key_columns) == 1 else raw_key
+        )
         differences = {}
 
-        for column in value_columns:
-            values = _nonblank_values(group[column])
+        for column, values in columns.items():
+            distinct = sorted({
+                safe_text(values[position])
+                for position in positions
+                if not is_blank(values[position])
+            })
 
-            if len(values) > 1:
-                differences[column] = values
+            if len(distinct) > 1:
+                differences[column] = distinct
 
         if differences:
-            conflicts.append(
-                {
-                    "key": group_key,
-                    "values": differences,
-                }
-            )
+            conflicts.append({
+                "key": group_key,
+                "values": differences,
+            })
 
     if conflicts:
         raise ValueError(
@@ -1984,28 +2011,39 @@ def _first_nonblank(
 
 
 def _collapse_groups(
-    dataframe: pd.DataFrame,
+    dataframe,
     *,
-    key_columns: Sequence[str],
-    output_columns: Sequence[str],
-) -> pd.DataFrame:
-    """Collapse consistent groups deterministically."""
+    key_columns,
+    output_columns,
+):
+    """Collapse consistent groups with unchanged first-nonblank semantics."""
     rows = []
+    columns = {
+        column: dataframe[column].to_numpy(copy=False)
+        for column in output_columns
+    }
 
-    for _, group in dataframe.groupby(
+    grouped = dataframe.groupby(
         list(key_columns),
         sort=True,
         dropna=False,
-    ):
-        rows.append({
-            column: _first_nonblank(group[column])
-            for column in output_columns
-        })
-
-    return pd.DataFrame(
-        rows,
-        columns=list(output_columns),
     )
+
+    for positions in grouped.indices.values():
+        row = {}
+
+        for column, values in columns.items():
+            first = ""
+            for position in positions:
+                value = safe_text(values[position])
+                if value != "":
+                    first = value
+                    break
+            row[column] = first
+
+        rows.append(row)
+
+    return pd.DataFrame(rows, columns=list(output_columns))
 
 
 def _posting_aliases(
@@ -5382,7 +5420,7 @@ def _prepare_review_report(pairs, population, rules, control_id):
     return result
 
 
-def run_configured_vm(context, sheet_name):
+def run_configured_vm(context, sheet_name, output_writer=None):
     control_id = context["control"]["id_control"]
     rules = parse_vm_rules(context)
 
@@ -5444,20 +5482,24 @@ def run_configured_vm(context, sheet_name):
         }
     )
 
-    output_file = write_vm_control_sheet(
-        context=context,
-        sheet_name=sheet_name,
-        dataframe=pairs,
-        integer_columns=["Group"],
-        date_columns=[
-            "Last Transaction Date Left",
-            "Last Transaction Date Right",
-        ],
-        amount_columns=[
-            "Last Inv Amt Doc Currency Left",
-            "Last Inv Amt Doc Currency Right",
-        ],
-    )
+    # VM02_APPROVED_VIEW_V2
+    if output_writer is None:
+        output_file = write_vm_control_sheet(
+                context=context,
+                sheet_name=sheet_name,
+                dataframe=pairs,
+                integer_columns=["Group"],
+                date_columns=[
+                    "Last Transaction Date Left",
+                    "Last Transaction Date Right",
+                ],
+                amount_columns=[
+                    "Last Inv Amt Doc Currency Left",
+                    "Last Inv Amt Doc Currency Right",
+                ],
+            )
+    else:
+        output_file = output_writer(population=population, context=context, sheet_name=sheet_name, dataframe=pairs, integer_columns=['Group'], date_columns=['Last Transaction Date Left', 'Last Transaction Date Right'], amount_columns=['Last Inv Amt Doc Currency Left', 'Last Inv Amt Doc Currency Right'])
 
     pair_count = pairs[["CoCo Left", "Vendor Code Left", "CoCo Right", "Vendor Code Right"]].drop_duplicates().shape[0]
     print(f"{control_id} matching vendor pairs: {pair_count}")
